@@ -369,6 +369,17 @@ class Config:
     # also drops the tools from the template: the prompt changes and the whole segment is read again first. "keep"
     # (what "auto" resolves to) sends nothing and relies on the recovery of the notes from the reasoning / the call.
     notes_tool_choice: str = "auto"
+    # 0.3.29 notes_retry: extra attempts at the handoff notes when the reply is not clean. The model sometimes
+    # answers the notes request with a handful of tokens and nothing else (completion 5-25, with empty content:
+    # seen on engine 0.1.45 and 0.1.60 in 10-40% of one session's handoffs, and it is the "empty notes" report).
+    # With the prefix in the engine's cache the ask costs a few seconds (383-1398 tokens read of a 108k prompt,
+    # measured), so asking again is cheap and, in the sessions measured, usually produces the notes. The LAST
+    # attempt forbids a call (tool_choice = notes_retry_tool_choice) only when an earlier one answered with one:
+    # on Strata and llama-server that also drops the tools from the template, so the prefix changes and the whole
+    # segment is read again - paid only when a call was the problem. The best reply wins: clean > recovered > fallback.
+    # 0 = the behaviour before 0.3.29 (one attempt, then the recovery from reasoning/calls).
+    notes_retry: int = 0
+    notes_retry_tool_choice: str = "none"
     # 0.3.23 automatic configuration (autoconfig.py): the options that depend on the engine and on the machine
     # are chosen at startup from harmless reads (engine version/window/saved state, RAM, optional VRAM) and
     # printed with their reason by `check --explain-config` and by the startup banner. A field written in the
@@ -2355,17 +2366,47 @@ class Manager:
         if len(src) < len(phys):
             events.append(self.journal.log("window_guard", action="notes_source", conv=conv, kept=len(src),
                                            of=len(phys)))
+        attempts = 0
         if mt:
             nbody["max_tokens"] = mt
             if nbody.get("reasoning_budget_tokens"):
                 nbody["reasoning_budget_tokens"] = budget
-            try:
-                r = labeled_chat(upstream, {**nbody, "messages": src + [instr]}, "notes")
-                notes, status = self.handoff_text(r["choices"][0].get("message") or {})
-                usage = r.get("usage") or {}
-                finish, timings = r["choices"][0].get("finish_reason"), r.get("timings")
-            except Exception as e:  # noqa: BLE001
-                events.append(self.journal.log("notes_error", conv=conv, error=str(e)[:300]))
+            extra = max(0, int(getattr(cfg, "notes_retry", 0) or 0))
+            rank = {"clean": 2, "recovered": 1, "fallback": 0}
+            best = None                     # (rank, tokens, notes, status, usage, finish, timings)
+            prev = None                     # (status, tokens) of the previous attempt
+            saw_call = False
+            for attempt in range(1, extra + 2):
+                attempts = attempt
+                forbid = (attempt > 1 and attempt == extra + 1 and saw_call
+                          and str(getattr(cfg, "notes_retry_tool_choice", "none")) != "keep")
+                body = ({**nbody, "tool_choice": str(getattr(cfg, "notes_retry_tool_choice", "none") or "none")}
+                        if forbid else nbody)
+                t1 = time.time()
+                try:
+                    r = labeled_chat(upstream, {**body, "messages": src + [instr]}, "notes")
+                    m = r["choices"][0].get("message") or {}
+                    n_notes, n_status = self.handoff_text(m)
+                    n_usage = r.get("usage") or {}
+                    n_finish, n_timings = r["choices"][0].get("finish_reason"), r.get("timings")
+                    saw_call = saw_call or bool(m.get("tool_calls"))
+                except Exception as e:  # noqa: BLE001
+                    events.append(self.journal.log("notes_error", conv=conv, attempt=attempt, error=str(e)[:300]))
+                    n_notes, n_status, n_usage, n_finish, n_timings = "", "fallback", {}, None, None
+                n_tokens = self.tc.count(n_notes)
+                if best is None or (rank.get(n_status, 0), n_tokens) > (rank.get(best[3], 0), best[1]):
+                    best = (rank.get(n_status, 0), n_tokens, n_notes, n_status, n_usage, n_finish, n_timings)
+                if attempt > 1:
+                    events.append(self.journal.log("notes_retry", conv=conv, seg=seg + 1, attempt=attempt,
+                                                   status_before=(prev[0] if prev else None),
+                                                   tokens_before=(prev[1] if prev else None),
+                                                   status_after=n_status, tokens_after=n_tokens,
+                                                   ms=round((time.time() - t1) * 1000),
+                                                   tool_choice=("none" if forbid else None)))
+                prev = (n_status, n_tokens)
+                if n_status == "clean":
+                    break
+            _, _, notes, status, usage, finish, timings = best
         else:
             # No room for a note worth reading: asking would only be refused by the guard.
             events.append(self.journal.log("notes_skipped", conv=conv, seg=seg + 1, reason="no_room", room=room))
@@ -2373,7 +2414,7 @@ class Manager:
             status = "fallback"
         events.append(self.journal.log("notes", conv=conv, seg=seg + 1, ms=round((time.time() - t0) * 1000),
                                        tokens=self.tc.count(notes), usage=usage, finish=finish, timings=timings,
-                                       handoff_status=status,
+                                       handoff_status=status, attempts=attempts,
                                        cached=(usage.get("prompt_tokens_details") or {}).get("cached_tokens")))
         if not notes:
             notes = self.L("(note non disponibili: usa %s per ricostruire i dettagli)",
