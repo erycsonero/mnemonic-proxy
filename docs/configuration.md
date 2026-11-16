@@ -315,6 +315,8 @@ measurements, and changing them is rarely necessary.
 | `final_drop_internal_tools` | true | a final call made for lack of space goes without the proxy's own tools |
 | `notes_thinking` | "auto" | thinking while writing handoff notes: `auto` (on when the engine leaves room) \| `off` \| `on` |
 | `notes_tool_choice` | "auto" | `tool_choice` of the handoff-notes request: `none` forbids a tool call, `keep` sends nothing. `auto` = `keep` on every engine: with `none` both Strata and llama-server drop the tools from the template, so the whole segment is read again before the notes (measured through Unsloth: 13.2 s instead of 1.5 s on 11.7K tokens). A call that comes back anyway is turned into rebuilt notes |
+| `notes_retry` | 0 | extra attempts at the handoff-notes request when the reply is not clean. The model sometimes answers it with a handful of tokens and nothing else (completion 5-25, empty content: seen on two engine versions in 10-40% of a long session's handoffs). With the prefix in the engine's cache the ask costs a few seconds (383-1398 tokens read of a 108K prompt, measured), so asking again is cheap; the best reply wins (clean > recovered > fallback) and each extra attempt is journalled as `notes_retry` with `status_before`/`status_after`. 0 = one attempt, then the recovery from the reasoning / the call |
+| `notes_retry_tool_choice` | "none" | the `tool_choice` of the **last** attempt, and only when an earlier one answered with a call: that is the case the retry cannot fix by asking again. `keep` never forbids a call (the expensive re-read of the segment above is then never paid) |
 
 </details>
 
