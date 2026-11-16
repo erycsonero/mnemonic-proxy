@@ -3467,7 +3467,7 @@ class Manager:
             nbody["max_tokens"] = mt
             if nbody.get("reasoning_budget_tokens"):
                 nbody["reasoning_budget_tokens"] = budget
-            extra = max(0, int(getattr(cfg, "notes_retry", 0) or 0))
+            extra = max(0, min(5, int(getattr(cfg, "notes_retry", 0) or 0)))   # 5 = ceiling: a typo can't loop here
             rank = {"clean": 2, "recovered": 1, "fallback": 0}
             best = None                     # (rank, tokens, notes, status, usage, finish, timings)
             prev = None                     # (status, tokens) of the previous attempt
