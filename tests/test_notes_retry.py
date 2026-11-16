@@ -112,5 +112,73 @@ class TestNotesNoRetry(RetryBase):
         self.assertNotEqual(self.events("notes")[0]["handoff_status"], "clean")
 
 
+class TestNotesRetryFullPath(RetryBase):
+    """O caminho completo de um switch, com as três formas reais que apareceram nos journals.
+
+    Cada teste percorre: freeze → pedido de notas (falha) → retry (converte) → seal → save → segmento B,
+    e verifica que B herdou a nota da tentativa que deu certo, e não a degenerada.
+
+    As formas vieram das rodadas #10 e #12 (engine 0.1.60), e as três já existiam na 0.1.45 como notas vazias:
+      - `completion=5` / `completion=9`  → conteúdo vazio (nada a recuperar)      → fallback
+      - `completion=2 230`               → só raciocínio                          → recovered
+      - `completion=93`, finish=tool_calls → uma chamada em vez da nota           → recovered + tool_choice
+    """
+    cfg_over = {**RetryBase.cfg_over, "notes_retry": 2}
+
+    def _full_path(self, replies: list) -> dict:
+        n = self.drive_switch(replies)
+        reqs = self.eng.requests
+        idx = [i for i, r in enumerate(reqs)
+               if (r.get("messages") or [{}])[-1].get("content", "").startswith(NOTES_MARK_EN)]
+        seal = [i for i in range(idx[-1] + 1, len(reqs)) if reqs[i].get("max_tokens") == 1]
+        self.assertTrue(seal, "o seal deve vir depois das tentativas")
+        b = [r for r in reqs[seal[0] + 1:]
+             if len(r.get("messages") or []) > 1 and "## Handoff notes" in (r["messages"][1].get("content") or "")]
+        self.assertTrue(b, "o segmento B deve ser enviado com as notas no lugar das mensagens antigas")
+        return {"n": n, "notes_idx": idx, "seal": seal[0], "b": b[0], "reqs": reqs}
+
+    def test_shape_completion_5_empty_content(self):
+        out = self._full_path([{"role": "assistant", "content": ""},
+                               {"role": "assistant", "content": NOTE}])
+        self.assertEqual(out["n"], 2)                                  # uma tentativa extra
+        self.assertEqual(self.events("notes")[0]["handoff_status"], "clean")
+        self.assertEqual(self.events("notes")[0]["attempts"], 2)
+        self.assertIn(NOTE, out["b"]["messages"][1]["content"])         # B herdou a nota boa
+        self.assertNotIn("notes rebuilt by the proxy", out["b"]["messages"][1]["content"])
+
+    def test_shape_reasoning_only_then_clean(self):
+        out = self._full_path([{"role": "assistant", "content": "",
+                                "reasoning_content": "estava escrevendo o docker-compose e o schema"},
+                               {"role": "assistant", "content": NOTE}])
+        self.assertEqual(out["n"], 2)
+        self.assertEqual(self.events("notes_retry")[0]["status_before"], "recovered")
+        self.assertEqual(self.events("notes")[0]["handoff_status"], "clean")
+        self.assertIn(NOTE, out["b"]["messages"][1]["content"])
+
+    def test_shape_tool_call_forbids_the_call_on_the_last_attempt(self):
+        out = self._full_path([CALL, {"role": "assistant", "content": ""},
+                               {"role": "assistant", "content": NOTE}])
+        self.assertEqual(out["n"], 3)                                  # duas extras, a ultima proibe
+        reqs, idx = out["reqs"], out["notes_idx"]
+        self.assertNotIn("tool_choice", reqs[idx[0]])
+        self.assertNotIn("tool_choice", reqs[idx[1]])
+        self.assertEqual(reqs[idx[2]].get("tool_choice"), "none")
+        # o proxy continua mandando as tools: quem as tira do template e a rota do engine
+        self.assertEqual(reqs[idx[2]].get("tools"), reqs[idx[0]].get("tools"))
+        self.assertEqual([e["tool_choice"] for e in self.events("notes_retry")], [None, "none"])
+        self.assertIn(NOTE, out["b"]["messages"][1]["content"])
+
+    def test_the_seal_carries_the_tools_and_not_the_instruction(self):
+        out = self._full_path([{"role": "assistant", "content": ""},
+                               {"role": "assistant", "content": NOTE}])
+        reqs, seal = out["reqs"], out["seal"]
+        self.assertEqual(reqs[seal].get("max_tokens"), 1)
+        self.assertEqual(reqs[seal].get("tools"), reqs[out["notes_idx"][0]].get("tools"))
+        self.assertFalse((reqs[seal]["messages"][-1].get("content") or "").startswith(NOTES_MARK_EN),
+                         "o seal reenvia A, nao A+instrucao")
+        self.assertTrue(self.eng.slots and self.eng.slots[0][0] == "save", "o save do segmento A acontece")
+
+
 if __name__ == "__main__":
     unittest.main()
+
