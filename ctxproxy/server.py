@@ -25,7 +25,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import answerfix, compat
+from . import answerfix, compat, toolfix
 from .core import (LEGACY_RECALL_NAME, RECALL_NAME, TWIN_RENDERED, Config, Journal, Manager, Store, TokenCounter,
                    TwinRefused, content_text, is_human_user)
 from .nativetools import GRAMMAR_KEY
@@ -37,8 +37,8 @@ from . import twin as twinp
 from .upstream import Upstream, UpstreamError
 from .window import (ALL_BANDS, CALL_ALLOWANCE, FINAL_NOTE_EN, FINAL_NOTE_IT, LIMIT_NOTE_EN, LIMIT_NOTE_IT,
                      NO_ROOM_EN, NO_ROOM_IT, NOTICE_MIN, RESULT_MIN, RESULT_R, SEARCH_BANDS, SearchState,
-                     WindowExceeded, WindowGuard, _text as _txt, clean, conclusion, idents, pieces, remove_piece,
-                     removal_entry, removal_order, set_mt, sources_from_meta)
+                     WindowExceeded, WindowGuard, _text as _txt, clean, conclusion, idents, labeled_chat, pieces,
+                     remove_piece, removal_entry, removal_order, set_mt, sources_from_meta)
 
 LIMIT_MSG = ("{rn}: limite di ricerche raggiunto per questa risposta. Non chiamare più "
              "{rn}: rispondi ora con le informazioni già recuperate (o di' che non le hai).")
@@ -733,6 +733,9 @@ class Proxy:
         # controllo post-risposta (K) e pulizia del ragionamento di T/K (answerfix.py)
         resp = answerfix.guard(self, p, body, phys, resp, emit, tools=tools_r if guard_on else "_p")
         answerfix.finish(self, p, resp)
+        # toolfix: a turn closed with `stop` and no call, whose text IS a call, is not a final answer — the client
+        # would read it as "task completed" and run nothing (measured 19/11/2026, one 2 h 26 round lost).
+        resp = self._toolfix(p, phys, body, resp, emit, stream_state, tools_r if guard_on else p.tools)
         # Never promote private reasoning or guess an answer when a closed search ends without public text.
         msg = resp["choices"][0]["message"]
         raw_internal = final and internal_call_text(content_text(msg.get("content")), self._internal_names(p, phys))
@@ -777,6 +780,10 @@ class Proxy:
                                      "ids": [x["rid"] for x in e.get("pieces") or []]}
                                     for e in p.events if e.get("event") == "auto_recall"), None),
                "events": [e["event"] for e in p.events]}
+        if resp.get("strata_rejected_tool_calls"):
+            # The engine's own naming of a block it did not read as a call of a declared tool (Strata). The client
+            # sees what the engine refused; the round report reads it from the journal, not from the engine log.
+            ctx["rejected_tool_calls"] = resp["strata_rejected_tool_calls"]
         resp["strata_context"] = ctx
         for k in ("_sent_content", "_sent_reasoning"):
             resp.pop(k, None)
@@ -789,6 +796,8 @@ class Proxy:
                    "usage": resp.get("usage"), "strata_context": ctx}
             if resp.get("timings"):
                 fin["timings"] = resp["timings"]
+            if resp.get("strata_rejected_tool_calls"):
+                fin["strata_rejected_tool_calls"] = resp["strata_rejected_tool_calls"]
             emit(fin)
         return 200, resp, hdr
 
@@ -1262,12 +1271,15 @@ class Proxy:
         if state is None:
             state = {"sent_role": False, "client_calls": 0, "final": False}
         off = bool(state.get("off"))
+        state.pop("held_call", None)      # only the block held in the LAST round can still become a call
         call = self.up.chat_stream(body)
         content, reasoning = [], []
-        # Hold only a possible native wrapper at the start of a closed-search answer.
-        # Once ordinary prose is known it streams normally; quoted examples are not calls.
+        # Hold only a text that could still become a call block. On any round (the measured failure was round 0),
+        # never in `off` (0.3.32: a pass-through holds nothing), bounded by tool_call_hold_max_chars. Once ordinary
+        # prose is known it streams normally; quoted examples are not calls.
         held_content = ""
-        holding_content = bool(state.get("final"))
+        holding_content = not off
+        hold_max = max(0, int(getattr(self.cfg, "tool_call_hold_max_chars", 4096)))
         mf = _TwinDeltaOrder() if state.get("twin_strip") else None
         sent_c, sent_r = [], []
         calls: dict[int, dict] = {}      # indice upstream -> {id, name, args, mine, cidx}
@@ -1282,6 +1294,8 @@ class Proxy:
                     usage = ch["usage"]
                 if ch.get("timings"):
                     timings = ch["timings"]
+                if ch.get("strata_rejected_tool_calls"):
+                    state["rejected"] = ch["strata_rejected_tool_calls"]     # named refusal, kept for the client
                 choice = (ch.get("choices") or [None])[0]
                 if not choice:
                     continue
@@ -1297,7 +1311,7 @@ class Proxy:
                     if holding_content:
                         held_content += public
                         prefix = held_content.lstrip()
-                        if "<tool_call>".startswith(prefix) or prefix.startswith("<tool_call>"):
+                        if toolfix.looks_like_call_start(prefix) and len(held_content) <= hold_max:
                             public = ""
                         else:
                             public, held_content, holding_content = held_content, "", False
@@ -1353,11 +1367,17 @@ class Proxy:
         client_calls = any(not c["mine"] for c in calls.values())
         if held_content and (client_calls or not internal_call_text(
                 held_content, state.get("internal", (RECALL_NAME, LEGACY_RECALL_NAME)))):
-            ready = mf.feed({"content": held_content}) if mf is not None else [{"content": held_content}]
-            for delta in ready:
-                self._emit_delta(emit, state, meta, delta)
-                if delta.get("content"):
-                    sent_c.append(delta["content"])
+            held_calls = toolfix.find_calls(held_content)
+            if held_calls and toolfix.only_calls(held_content, held_calls):
+                # A call written as the whole turn must not reach the client as the final answer: the step after the
+                # round (Proxy._toolfix) turns it into the call the client can run, or gives it back unchanged.
+                state["held_call"] = held_content
+            else:
+                ready = mf.feed({"content": held_content}) if mf is not None else [{"content": held_content}]
+                for delta in ready:
+                    self._emit_delta(emit, state, meta, delta)
+                    if delta.get("content"):
+                        sent_c.append(delta["content"])
         if mf is not None:
             # Flush unresolved literal text in its original place, before later reasoning/tool deltas.
             for delta in mf.flush():
@@ -1384,10 +1404,15 @@ class Proxy:
                for _, c in sorted(calls.items())]
         if tcs:
             msg["tool_calls"] = tcs
-        return {**meta, "object": "chat.completion",
-                "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
-                "usage": usage or {}, "timings": timings or {},
-                "_sent_content": "".join(sent_c), "_sent_reasoning": "".join(sent_r)}
+        out = {**meta, "object": "chat.completion",
+               "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
+               "usage": usage or {}, "timings": timings or {},
+               "_sent_content": "".join(sent_c), "_sent_reasoning": "".join(sent_r)}
+        if state.get("rejected"):
+            # The engine names a block it did not read as a call of a declared tool (Strata's
+            # strata_rejected_tool_calls). It arrives with the last chunk; keep it on what we hand over.
+            out["strata_rejected_tool_calls"] = state["rejected"]
+        return out
 
     # ---------- strumenti su richiesta (paging.py) ----------
     def _internal_names(self, p, phys) -> set:
@@ -1478,6 +1503,146 @@ class Proxy:
             self.journal.log("drop_mark" if act == "drop" else "drop_unmark", conv=conv, index=u, source="dashboard")
             return 200, {"ok": True, "index": u, **self.marks(conv)}
         return 400, {"error": {"message": "azione sconosciuta %r" % act}}
+
+    # ---------- toolfix: una chiamata scritta come TESTO ----------
+    def _toolfix(self, p, phys, body, resp, emit, state, tools) -> dict:
+        """Put a call the model wrote as TEXT back where the client can run it (toolfix.py).
+
+        Only a turn the engine closed with `stop` and without any call is looked at, and only the block the model
+        itself wrote is used: the name must be one this request declares, or a synonym of one (DEFAULT_ALIASES +
+        `tool_aliases`). Otherwise one more ask (`tool_call_retry`), and then the text is handed over unchanged —
+        never worse than before, and `tool_call_unread` names it in the journal so the round report counts it.
+        """
+        cfg = self.cfg
+        if resp is None or not getattr(cfg, "tool_call_recovery", True):
+            return resp
+        ch = (resp.get("choices") or [{}])[0]
+        msg = ch.get("message") or {}
+        if msg.get("tool_calls") or ch.get("finish_reason") != "stop":
+            return resp                     # a real call, or a turn cut by the limit: never touched
+        text = content_text(msg.get("content"))
+        calls = toolfix.find_calls(text)
+        rejected = resp.get("strata_rejected_tool_calls") or []
+        if not calls:
+            if rejected:
+                self.journal.log("tool_call_unread", conv=p.conv, names=[r.get("name") for r in rejected],
+                                 reason="no_block_in_text")
+            return resp
+        if not toolfix.only_calls(text, calls):
+            # A block quoted inside prose is an explanation, not a call (tests/test_textual_recall.py pins it).
+            if rejected:
+                self.journal.log("tool_call_unread", conv=p.conv, names=[r.get("name") for r in rejected],
+                                 reason="quoted_block")
+            return resp
+        # In streaming only a block the client has NOT seen can become a call: _round held it and said so here.
+        if emit is not None and not (state or {}).get("held_call"):
+            self.journal.log("tool_call_unread", conv=p.conv, names=[c["name"] for c in calls],
+                             reason="already_streamed")
+            return resp
+        # The proxy's own tools (recall, tools, a pager definition) are never handed to the client as its own call.
+        internal = self._internal_names(p, phys)
+        declared = toolfix.declared_names(tools) - internal
+        aliases = getattr(cfg, "tool_aliases", None)
+        pairs = [(c, toolfix.resolve(c["name"], declared, aliases)) for c in calls]
+        missing = [c["name"] for c, t in pairs if t is None]
+        if missing:
+            if missing[0] in internal:
+                return self._toolfix_give_back(p, resp, text, emit, state, "internal_tool_as_text", names=missing)
+            t0 = time.time()
+            tries = max(0, min(3, int(getattr(cfg, "tool_call_retry", 1) or 0)))
+            done = False
+            for _ in range(tries):
+                again = self._toolfix_ask(p, phys, body, missing[0], tools)
+                if again is None:
+                    break
+                amsg = ((again.get("choices") or [{}])[0]).get("message") or {}
+                if amsg.get("tool_calls"):
+                    self.journal.log("tool_call_retry", conv=p.conv, name=missing[0], after="call",
+                                     ms=round((time.time() - t0) * 1000))
+                    if emit is not None:
+                        self._toolfix_emit(emit, state, again, amsg)
+                    return again
+                t2 = content_text(amsg.get("content"))
+                c2s = toolfix.find_calls(t2)
+                p2 = [(c, toolfix.resolve(c["name"], declared, aliases)) for c in c2s]
+                if c2s and toolfix.only_calls(t2, c2s) and all(t for _, t in p2):
+                    resp, pairs, text, done = again, p2, t2, True
+                    self.journal.log("tool_call_retry", conv=p.conv, name=missing[0],
+                                     after=", ".join(t for _, t in p2), ms=round((time.time() - t0) * 1000))
+                    break
+            if not done:
+                return self._toolfix_give_back(p, resp, text, emit, state, "undeclared", names=missing,
+                                                declared=len(declared), retried=bool(tries))
+        return self._toolfix_apply(p, resp, pairs, emit, state)
+
+    def _toolfix_emit(self, emit, state, resp, msg) -> None:
+        """A reply produced by the extra ask was never on the wire: send it as the deltas the client expects."""
+        if msg.get("content"):
+            self._emit_delta(emit, state, resp, {"content": msg["content"]})
+        for c in msg.get("tool_calls") or []:
+            idx = (state or {}).get("client_calls", 0)
+            if state is not None:
+                state["client_calls"] = idx + 1
+            self._emit_delta(emit, state, resp, {"tool_calls": [{
+                "index": idx, "id": c.get("id"), "type": "function", "function": c.get("function")}]})
+
+    def _toolfix_apply(self, p, resp, pairs, emit, state) -> dict:
+        """The reply now carries the calls the client can run, instead of the text nobody would execute."""
+        ch = (resp.get("choices") or [{}])[0]
+        msg = ch.setdefault("message", {})
+        kept = toolfix.without_calls(content_text(msg.get("content")), [c for c, _ in pairs])
+        tcs = [toolfix.to_tool_call(t, c["arguments"]) for c, t in pairs]
+        msg["tool_calls"] = tcs
+        msg["content"] = kept
+        ch["finish_reason"] = "tool_calls"
+        first_c, first_t = pairs[0]
+        self.journal.log("tool_call_recovered", conv=p.conv, was=first_c["name"], to=first_t,
+                         method="declared" if first_t == first_c["name"] else "alias",
+                         calls=len(tcs), arguments=len(tcs[0]["function"]["arguments"]), kept=len(kept))
+        if emit is not None:
+            if kept:
+                self._emit_delta(emit, state, resp, {"content": kept})
+            for tc in tcs:
+                idx = (state or {}).get("client_calls", 0)
+                if state is not None:
+                    state["client_calls"] = idx + 1
+                self._emit_delta(emit, state, resp, {"tool_calls": [
+                    {"index": idx, "id": tc["id"], "type": "function", "function": tc["function"]}]})
+        return resp
+
+    def _toolfix_give_back(self, p, resp, text, emit, state, reason, **extra) -> dict:
+        """No repair: the client gets exactly the text it would have had without this step, and the journal names it.
+
+        In streaming that text was held for the decision (nothing was on the wire yet), so it is sent now.
+        """
+        self.journal.log("tool_call_unread", conv=p.conv, reason=reason, **extra)
+        if emit is not None and (state or {}).get("held_call"):
+            self._emit_delta(emit, state, resp, {"content": text})
+        return resp
+
+    def _toolfix_ask(self, p, phys, body, name, tools):
+        """One more ask, physical prompt only (the client's history is untouched): the name it wrote is not one of
+        this client's tools, and here are the ones that are. -> response dict, or None when the call failed."""
+        declared = sorted(toolfix.declared_names(tools))
+        shown = ", ".join(declared[:40]) + (" …" if len(declared) > 40 else "")
+        if getattr(p, "lang", "it") == "it":
+            text = ("[gestore del contesto: la chiamata appena scritta non è uno strumento di questo client "
+                    "(%r non è dichiarato). Strumenti dichiarati: %s. Rispondi ora con una vera chiamata, usando "
+                    "uno di quei nomi." % (name, shown))
+        else:
+            text = ("[context manager: the tool call you just wrote is not one of this client's tools (%r is not "
+                    "declared). Declared tools: %s. Answer now with one real tool call, using one of those names."
+                    % (name, shown))
+        try:
+            # a tool call is short: the extra ask never spends the client's whole ceiling on prose
+            cap = min(int(body.get("max_tokens") or body.get("max_completion_tokens") or 4096), 4096)
+            rbody = {**body, "messages": list(phys) + [{"role": "user", "content": text}],
+                     "tools": tools, "max_tokens": cap}
+            rbody.pop("max_completion_tokens", None)
+            return labeled_chat(self.up, rbody, "toolfix")
+        except Exception as e:  # noqa: BLE001  (the answer we already have is never lost to a failed extra ask)
+            self.journal.log("tool_call_retry_error", conv=p.conv, error=repr(e)[:200])
+            return None
 
     def _recall_use(self, conv, rid_req, recall_logs, final_msg):
         """Euristica economica: identificatori/numeri dei pezzi restituiti che ricompaiono nella risposta finale
@@ -1600,7 +1765,7 @@ def sse_from_response(r: dict):
         yield chunk({"tool_calls": [{"index": i, "id": c.get("id"), "type": "function",
                                      "function": c.get("function")}]})
     extra = {"usage": r.get("usage")}
-    for k in ("timings", "strata_context"):
+    for k in ("timings", "strata_context", "strata_rejected_tool_calls"):
         if r.get(k) is not None:
             extra[k] = r[k]
     yield chunk({}, r["choices"][0].get("finish_reason"), **extra)

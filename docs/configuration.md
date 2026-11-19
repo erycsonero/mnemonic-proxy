@@ -574,6 +574,7 @@ profile, an unknown field fails startup instead.
 | `truncation_guard_max_tokens` | 16 | only answers up to this many tokens are replayed by `truncation_guard` |
 | `truncation_guard_budget` | 512 | reasoning cap of that replay (0 = no cap) |
 | `answer_thinking_strip` | true | the reasoning of those replays is not returned to the client |
+| `tool_call_recovery`, `tool_aliases`, `tool_call_retry`, `tool_call_hold_max_chars` | true, {}, 1, 4096 | a turn the engine closes with `stop` and **no** call, whose text *is* a call block (`<tool_call><function=…>`, `<invoke name="…">`, a bare `<function=…>`), is not a final answer: the name is used as written if the request declares it, mapped if it is a known synonym of a declared one (`edit_file`/`str_replace_editor`/`edit` → `editor`, `write_file` → `write_to_file`, plus this table), asked again once otherwise, and otherwise handed over unchanged and journalled as `tool_call_unread`. The hold bounds how much streamed text waits for that decision (a first ordinary token flushes it at once; `--mode off` holds nothing) | default (experimental) |
 | `tooldefs_desc_max` | 0 | shorten each tool's description to this many characters (0 = off) |
 | `tooldefs_param_max` | 0 | the same for every parameter description, nested ones included |
 | `tooldefs_keep` | `recall`, `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | tools whose definitions are never shortened |

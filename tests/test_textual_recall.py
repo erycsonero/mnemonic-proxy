@@ -54,8 +54,12 @@ class TestTextualRecall(unittest.TestCase):
             self.assertEqual(r['choices'][0]['message']['content'], RAW)
         self.assertEqual(run(list(RAW))[0], '')
         self.assertEqual(run(list('ordinary answer'))[0], 'ordinary answer')
-        self.assertEqual(run(list(RAW), final=False)[0], RAW)
-        self.assertEqual(run(list(RAW), final=None)[0], RAW)
+        # toolfix: the hold is no longer limited to the final round — the measured failure (a call written as the
+        # whole turn, `<function=edit_file>`) happened in round 0, and a delta already sent cannot be taken back.
+        # The text is not lost: Proxy._toolfix repairs it, or gives it back unchanged.
+        self.assertEqual(run(list(RAW), final=False)[0], '')
+        self.assertEqual(run(list(RAW), final=None)[0], '')
+        self.assertEqual(run(list('Example: ' + RAW))[0], 'Example: ' + RAW)
 
     def test_real_fixture_fails_explicitly_after_four_recalls(self):
         for stream in (False, True):
@@ -80,9 +84,11 @@ class TestTextualRecall(unittest.TestCase):
                 finally:
                     s.close()
 
-    def test_quotes_explanations_and_client_tools_are_not_reclassified(self):
-        for text in ('```xml\n' + RAW + '\n```', 'Example:\n' + RAW,
-                     RAW.replace('function=recall', 'function=bash'), 'answer: yes',
+    def test_quotes_and_explanations_are_not_reclassified(self):
+        # toolfix: a block that IS the whole turn and names a tool the client declares is now that call (see
+        # tests/test_tool_call_recovery.py): leaving it as text is what ended the 19/11 round. What stays text is
+        # a block quoted inside prose or in a fence, and prose itself.
+        for text in ('```xml\n' + RAW + '\n```', 'Example:\n' + RAW, 'answer: yes',
                      RAW + '\nThis is an example, not a call.'):
             for stream in (False, True):
                 with self.subTest(text=text, stream=stream):

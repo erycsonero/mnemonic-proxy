@@ -313,6 +313,15 @@ class Config:
     truncation_guard_max_tokens: int = 16       # K: solo risposte fino a questi token
     truncation_guard_budget: int = 512          # K: tetto di ragionamento della rigiocata (0 = senza tetto)
     answer_thinking_strip: bool = True          # T/K: il ragionamento non torna al client
+    # toolfix.py: a tool call the model wrote as TEXT (the template's XML block inside `content`, e.g.
+    # `<function=edit_file>` while the request declared `editor`) is put back where the client can run it. Measured
+    # 19/11/2026: 1 in 262 requests, and that one ended a 2 h 26 session - the engine returned it as text with
+    # finish_reason "stop" and named it in `strata_rejected_tool_calls`, and a client with no call to run reads the
+    # turn as its final answer.
+    tool_call_recovery: bool = True             # on: it costs one journal line when it has nothing to do
+    tool_aliases: dict = dataclasses.field(default_factory=dict)  # {"edit_file": "editor", …} oltre DEFAULT_ALIASES
+    tool_call_retry: int = 1                    # new attempts when the name is not declared (0 = none)
+    tool_call_hold_max_chars: int = 4096        # streaming: how much text may wait for that decision
     # definizioni strumenti accorciate (tooldefs.py, TOOLDEFS-RESULT.md): 0 = spento (default). Testi deterministici
     # e stabili fra richieste; strumenti in tooldefs_keep mai toccati (recall è del proxy: già corto)
     tooldefs_desc_max: int = 0      # caratteri massimi della description di uno strumento
