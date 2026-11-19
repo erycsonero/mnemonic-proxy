@@ -459,6 +459,13 @@ class Config:
     # 0 = the behaviour before 0.3.29 (one attempt, then the recovery from reasoning/calls).
     notes_retry: int = 0
     notes_retry_tool_choice: str = "none"
+    # notes_retry_min_tokens: the floor below which a first reply is what the retry is FOR.
+    # Measured 19/11/2026 (one round, 262 requests to the engine): a first reply of **2,557** tokens with status
+    # `recovered` was retried twice - 80 s and then 61 s - and went 2,557 -> 3,572 -> 2,685, the third attempt
+    # discarded and the second kept. The retry exists for the handful-of-tokens reply (5-93 tokens, empty content),
+    # not for a note that is merely not `clean`: at or above this many tokens the first reply is kept as it is and
+    # no retry is paid. 0 = no floor (retry on any non-clean reply, the behaviour of the branch before this key).
+    notes_retry_min_tokens: int = 1024
     # 0.3.23 automatic configuration (autoconfig.py): the options that depend on the engine and on the machine
     # are chosen at startup from harmless reads (engine version/window/saved state, RAM, optional VRAM) and
     # printed with their reason by `check --explain-config` and by the startup banner. A field written in the
@@ -3468,6 +3475,7 @@ class Manager:
             if nbody.get("reasoning_budget_tokens"):
                 nbody["reasoning_budget_tokens"] = budget
             extra = max(0, min(5, int(getattr(cfg, "notes_retry", 0) or 0)))   # 5 = ceiling: a typo can't loop here
+            floor = max(0, int(getattr(cfg, "notes_retry_min_tokens", 0) or 0))  # see the Config comment: 19/11/2026
             rank = {"clean": 2, "recovered": 1, "fallback": 0}
             best = None                     # (rank, tokens, notes, status, usage, finish, timings)
             prev = None                     # (status, tokens) of the previous attempt
@@ -3501,6 +3509,13 @@ class Manager:
                                                    tool_choice=("none" if forbid else None)))
                 prev = (n_status, n_tokens)
                 if n_status == "clean":
+                    break
+                if attempt == 1 and floor and n_tokens >= floor:
+                    # A note this size is a note: the retry is for the 5-93 token reply, not for a `recovered` one
+                    # (19/11/2026: 2,557 tokens retried twice, 141 s, and the third attempt made it worse).
+                    events.append(self.journal.log("notes_retry_skipped", conv=conv, seg=seg + 1,
+                                                   reason="note_not_degenerate", tokens=n_tokens,
+                                                   status=n_status, floor=floor))
                     break
             _, _, notes, status, usage, finish, timings = best
         else:

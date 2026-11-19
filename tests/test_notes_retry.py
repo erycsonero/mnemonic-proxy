@@ -100,6 +100,49 @@ class TestNotesRetry(RetryBase):
         self.assertEqual(nt["attempts"], 3)                   # notes_retry=2 = duas tentativas extras
 
 
+class TestNotesRetryFloor(RetryBase):
+    """A first note that is already a note is not asked again (19/11/2026: 141 s spent for a worse third attempt)."""
+
+    cfg_over = {**RetryBase.cfg_over, "notes_retry": 2}
+
+    def test_a_recovered_note_above_the_floor_is_kept(self):
+        long_reasoning = "passo a passo " * 900          # ~12.6k chars -> above the 1024-token floor
+        n = self.drive_switch([{"role": "assistant", "content": "", "reasoning_content": long_reasoning},
+                               {"role": "assistant", "content": NOTE}])
+        self.assertEqual(n, 1)                           # nenhuma tentativa extra
+        self.assertFalse(self.events("notes_retry"))
+        ev = self.events("notes_retry_skipped")
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0]["reason"], "note_not_degenerate")
+        self.assertGreaterEqual(ev[0]["tokens"], ev[0]["floor"])
+        self.assertEqual(ev[0]["floor"], 1024)           # o default desta chave
+        nt = self.events("notes")[0]
+        self.assertEqual(nt["handoff_status"], "recovered")
+        self.assertEqual(nt["attempts"], 1)
+
+    def test_a_degenerate_first_reply_is_still_asked_again(self):
+        # a mesma sessão, mas a primeira resposta é a que o retry existe para consertar: 0 token
+        n = self.drive_switch([{"role": "assistant", "content": ""},
+                               {"role": "assistant", "content": NOTE}])
+        self.assertEqual(n, 2)
+        self.assertFalse(self.events("notes_retry_skipped"))
+        self.assertEqual(self.events("notes")[0]["handoff_status"], "clean")
+
+
+class TestNotesRetryFloorOff(RetryBase):
+    """`notes_retry_min_tokens: 0` restores the behaviour before the floor (retry on any non-clean reply)."""
+
+    cfg_over = {**RetryBase.cfg_over, "notes_retry": 2, "notes_retry_min_tokens": 0}
+
+    def test_the_long_recovered_note_is_retried_again(self):
+        long_reasoning = "passo a passo " * 900
+        n = self.drive_switch([{"role": "assistant", "content": "", "reasoning_content": long_reasoning},
+                               {"role": "assistant", "content": ""}])
+        self.assertEqual(n, 3)                           # duas tentativas extras, como antes
+        self.assertFalse(self.events("notes_retry_skipped"))
+        self.assertEqual(self.events("notes")[0]["handoff_status"], "recovered")
+
+
 class TestNotesNoRetry(RetryBase):
     cfg_over = dict(RetryBase.cfg_over)                          # notes_retry = 0: comportamento anterior
 
