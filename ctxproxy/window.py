@@ -662,19 +662,38 @@ def labeled_chat(up, body, where):
 
 def notes_source(guard, phys: list, tools, instruction: dict, kw: dict, min_tokens: int) -> list:
     """Messages for the handoff-notes request: the frozen prompt A when A + instruction + min_tokens fits the window,
-    otherwise A shortened from the end (newest messages first: they stay in the tail of B anyway) to a boundary that
-    leaves no open tool call. Same prefix as A, so the engine cache is still used."""
+    otherwise the largest prefix of A that leaves min_tokens free, cut at a boundary that leaves no open tool call
+    (a call with all its results kept, never an orphan result and never an unanswered call). Same prefix as A, so
+    the engine cache is still used.
+
+    0.3.34: the cut is found by binary search over the prefix length instead of re-counting the whole prompt once per
+    dropped group. The count is monotone in the number of messages, so the answer is the same prefix the pop loop
+    returned (tests/test_notes_source.py pins the equivalence) and a 900-message A costs ~11 counts instead of one
+    per group: on the 20/11/2026 session the trim was 255 s of a 356 s handoff, and the client timed out and re-sent
+    the request while it was still running.
+    """
     msgs = list(phys)
     if guard is None or not getattr(guard.cfg, "window_guard", True):
         return msgs
-    while msgs and guard.room(guard.count(msgs + [instruction], tools, kw)) < min_tokens:
-        # drop the newest group: a call with all its results (never an orphan result or an unanswered call)
-        m = msgs.pop()
-        while m.get("role") == "tool" and msgs:
-            m = msgs.pop()
-            if m.get("role") != "tool":
-                break
-    return msgs
+    budget = guard.room(0) - min_tokens      # what the prompt may take: window - margin - min_tokens
+    if guard.count(msgs + [instruction], tools, kw) <= budget:
+        return msgs                          # the whole frozen prompt fits: it stays A, prefix intact
+    if guard.count([instruction], tools, kw) > budget:
+        return []                            # not even the instruction fits: the caller does not ask
+    lo, hi = 0, len(msgs)                    # invariant: msgs[:lo] fits, msgs[:hi] does not
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if guard.count(msgs[:mid] + [instruction], tools, kw) <= budget:
+            lo = mid
+        else:
+            hi = mid
+    n = lo
+    # A group boundary: the first message cut is not a tool result (its call would be kept without its answer) and
+    # the last message kept is not a call (it would be sent with no result). Removing messages only lowers the count,
+    # so the result still fits.
+    while 0 < n < len(msgs) and (msgs[n].get("role") == "tool" or msgs[n - 1].get("tool_calls")):
+        n -= 1
+    return msgs[:n]
 
 
 def clean(msgs: list) -> list:
