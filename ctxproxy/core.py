@@ -33,7 +33,7 @@ from .render import (def_text, image_source, message_piece, prompt_head, redact_
 from .nativetools import Gate as NativeSplitGate, canonical_tools
 from .savedstate import state_available
 from .toolheads import EVENT as TOOL_HEADS_EVENT, fingerprint as tools_fingerprint, payload as tool_heads_payload
-from .window import find_guard, notes_source, labeled_chat
+from .window import find_guard, notes_source, labeled_chat, WindowExceeded
 from .tooldefs import ToolShortener
 from . import twin as twinp
 
@@ -3540,36 +3540,67 @@ class Manager:
         if not notes:
             notes = self.L("(note non disponibili: usa %s per ricostruire i dettagli)",
                            "(notes not available: use %s to reconstruct the details)") % self.rn
-        # 2) sigillo (sperimentale) + SAVE di A.  A suspended model must not
-        # even pay for the one-token seal preceding the refused SAVE.
+        # 2) seal (experimental) + SAVE of A.  A suspended model must not even pay for the one-token seal
+        # preceding the refused SAVE.
+        #
+        # 0.3.34: the seal is also what leaves the slot on A, and that is what makes the SAVE mean "the state of
+        # A". When A itself is over the window (measured 20/11/2026: 5 of 12 handoffs, A up to 329,686 tokens for
+        # a 131,072 window) the seal is refused by the guard, the slot still holds the notes request, and the SAVE
+        # wrote that state as segN-A.bin (n_saved 130,848 / 131,007 in production) while the sidecar described a
+        # 329k prompt. So: never send a seal that cannot fit, and never save a slot the seal did not leave on A.
+        # With the seal configured off nothing changes: the save is then a best-effort capture of the slot, as
+        # it has always been (docs/configuration.md).
         if cfg.slot_save and state_available(upstream):
+            sealed = False
             if cfg.seal_experimental:
+                seal_body = {**params, "messages": phys, "tools": tools, "max_tokens": 1, "stream": False}
+                guard = find_guard(upstream)
+                fits, why = True, None
+                if guard is not None:
+                    old_where = getattr(guard, "where", None)
+                    guard.where = "seal"                 # the label the guard puts in its refusal
+                    try:
+                        guard.enforce(seal_body, dry=True)   # the guard's own answer: no journal, no counters
+                    except Exception as e:  # noqa: BLE001  over the window or uncountable: not sendable either way
+                        fits, why = False, (str(e) or type(e).__name__)[:300]
+                    finally:
+                        guard.where = old_where
+                if not fits:
+                    events.append(self.journal.log("seal_skipped", conv=conv, reason="over_window",
+                                                   window=cfg.window, messages=len(phys), detail=why))
+                else:
+                    t0 = time.time()
+                    try:
+                        r = labeled_chat(upstream, seal_body, "seal")
+                        sealed = True
+                        u = r.get("usage") or {}
+                        events.append(self.journal.log("seal", conv=conv, ms=round((time.time() - t0) * 1000), usage=u,
+                                                       cached=(u.get("prompt_tokens_details") or {}).get("cached_tokens"),
+                                                       timings=r.get("timings")))
+                    except Exception as e:  # noqa: BLE001
+                        events.append(self.journal.log("seal_error", conv=conv, error=str(e)[:300]))
+            fn = "%s-seg%d-A.bin" % (conv, seg)
+            if cfg.seal_experimental and not sealed:
+                # The slot's last state is not A: saving it would write a prompt under the name of A that the
+                # sidecar does not describe. The segment starts without saved state; the consult rebuilds the
+                # prefix from the archive instead of restoring the wrong one.
+                events.append(self.journal.log("save_skipped", conv=conv, file=fn, reason="seal_failed"))
+            else:
                 t0 = time.time()
                 try:
-                    r = labeled_chat(upstream, {**params, "messages": phys, "tools": tools,
-                                                "max_tokens": 1, "stream": False}, "seal")
-                    u = r.get("usage") or {}
-                    events.append(self.journal.log("seal", conv=conv, ms=round((time.time() - t0) * 1000), usage=u,
-                                                   cached=(u.get("prompt_tokens_details") or {}).get("cached_tokens"),
-                                                   timings=r.get("timings")))
+                    r = upstream.slot("save", fn)
+                    events.append(self.journal.log("save", conv=conv, file=fn, ms=round((time.time() - t0) * 1000),
+                                                   result=r))
+                    if cfg.data_dir:
+                        # il prompt fisico di A serve al consulto (A + domanda deve ricostruire lo stesso prefisso);
+                        # le immagini ci vanno come segnaposto con hash, non come base64. Il payload si costruisce
+                        # prima di aprire il file: un errore non deve mai lasciarli troncato a zero byte.
+                        side = {"conv": conv, "seg": seg, "file": fn, "messages": redact_images(phys),
+                                "tools": tools, "params": params}
+                        with open(os.path.join(cfg.data_dir, fn + ".json"), "w", encoding="utf-8") as f:
+                            json.dump(side, f, ensure_ascii=False)
                 except Exception as e:  # noqa: BLE001
-                    events.append(self.journal.log("seal_error", conv=conv, error=str(e)[:300]))
-            fn = "%s-seg%d-A.bin" % (conv, seg)
-            t0 = time.time()
-            try:
-                r = upstream.slot("save", fn)
-                events.append(self.journal.log("save", conv=conv, file=fn, ms=round((time.time() - t0) * 1000),
-                                               result=r))
-                if cfg.data_dir:
-                    # il prompt fisico di A serve al consulto (A + domanda deve ricostruire lo stesso prefisso);
-                    # le immagini ci vanno come segnaposto con hash, non come base64. Il payload si costruisce
-                    # prima di aprire il file: un errore non deve mai lasciarli troncato a zero byte.
-                    side = {"conv": conv, "seg": seg, "file": fn, "messages": redact_images(phys),
-                            "tools": tools, "params": params}
-                    with open(os.path.join(cfg.data_dir, fn + ".json"), "w", encoding="utf-8") as f:
-                        json.dump(side, f, ensure_ascii=False)
-            except Exception as e:  # noqa: BLE001
-                events.append(self.journal.log("save_error", conv=conv, file=fn, error=str(e)[:300]))
+                    events.append(self.journal.log("save_error", conv=conv, file=fn, error=str(e)[:300]))
         # 3) B = system + tool + [note + indice] + coda
         first_user = next((m for m in msgs if is_human_user(m)), None)
         best = None
