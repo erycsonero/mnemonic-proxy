@@ -111,7 +111,7 @@ def open_readonly(path: str) -> Store:
     for tbl, ddl in (("fileops", "CREATE TEMP TABLE fileops(conv TEXT, idx INT, call_id TEXT, op TEXT, path TEXT, "
                                  "outcome TEXT, rid_args TEXT, rid_out TEXT, head TEXT)"),
                      ("segments", "CREATE TEMP TABLE segments(conv TEXT, seg INT, cut_idx INT, cut_h TEXT, "
-                                  "notes_msg TEXT, kind TEXT, created REAL, pins_msg TEXT)"),
+                                  "notes_msg TEXT, kind TEXT, created REAL, pins_msg TEXT, cut_r TEXT, first_r TEXT)"),
                      ("masks", "CREATE TEMP TABLE masks(h TEXT, conv TEXT, idx INT, rid TEXT, tokens INT, "
                                "created REAL, saved INT)")):
         if tbl not in names:            # archivi di versioni vecchie

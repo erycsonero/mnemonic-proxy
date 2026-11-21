@@ -581,6 +581,31 @@ def chain(messages: list, tools: list | None) -> list[str]:
     return out
 
 
+LINEAGE_MIN_MATCH = 8   # messages a tools-independent match must cover (see chain_lineage and prepare)
+
+
+def chain_lineage(messages: list) -> list[str]:
+    """Rolling hash of the messages alone, with no tools in the seed (0.3.34).
+
+    `chain()` seeds its hash with the tools array, so adding or removing one tool changes every hash of the
+    conversation: `find_conv` finds nothing and the history is rebuilt from message 0 (20/11/2026: 38 -> 49 tools
+    after an MCP was enabled mid-session, `new_conversation` with 913 messages and a segment A of 329,686 tokens).
+    This chain answers a different question - *which conversation are these messages* - and is consulted only when
+    the tools-seeded chain finds nothing; the KV prefix, masks and saved state stay bound to the exact prompt.
+    """
+    h = H("lineage")
+    out = []
+    for m in messages:
+        h = H(h, canon(m))
+        out.append(h)
+    return out
+
+
+def msg_hash(m: dict) -> str:
+    """Hash of one message, independent of the tools array: the segment key that survives a tools change."""
+    return H("msg", canon(m))
+
+
 def rid_for(idx: int, m: dict) -> str:
     return "r" + H(str(idx), canon(m))[:12]
 
@@ -1006,9 +1031,10 @@ CREATE TABLE IF NOT EXISTS archive(rid TEXT PRIMARY KEY, conv TEXT, idx INT, rol
     content TEXT, tokens INT, created REAL);
 CREATE INDEX IF NOT EXISTS archive_conv ON archive(conv, idx);
 CREATE TABLE IF NOT EXISTS chains(h TEXT PRIMARY KEY, conv TEXT, idx INT);
+CREATE TABLE IF NOT EXISTS chains2(h TEXT PRIMARY KEY, conv TEXT, idx INT);
 CREATE TABLE IF NOT EXISTS masks(h TEXT PRIMARY KEY, conv TEXT, idx INT, rid TEXT, tokens INT, created REAL);
 CREATE TABLE IF NOT EXISTS segments(conv TEXT, seg INT, cut_idx INT, cut_h TEXT, notes_msg TEXT, kind TEXT,
-    created REAL, PRIMARY KEY(conv, seg));
+    created REAL, cut_r TEXT, first_r TEXT, PRIMARY KEY(conv, seg));
 CREATE TABLE IF NOT EXISTS inserts(h TEXT PRIMARY KEY, conv TEXT, msgs TEXT, strip_content TEXT,
     strip_reasoning TEXT, created REAL);
 CREATE TABLE IF NOT EXISTS anchors(conv TEXT, seg INT, idx INT, phash TEXT, file TEXT, tokens INT, created REAL,
@@ -1041,7 +1067,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(content, content='arch
 CREATE TRIGGER IF NOT EXISTS archive_ai AFTER INSERT ON archive BEGIN
     INSERT INTO archive_fts(rowid, content) VALUES (new.rowid, new.content); END;
 """
-MIGRATIONS = ["ALTER TABLE masks ADD COLUMN saved INT", "ALTER TABLE segments ADD COLUMN pins_msg TEXT"]
+MIGRATIONS = ["ALTER TABLE masks ADD COLUMN saved INT", "ALTER TABLE segments ADD COLUMN pins_msg TEXT",
+              "ALTER TABLE segments ADD COLUMN cut_r TEXT", "ALTER TABLE segments ADD COLUMN first_r TEXT"]
 
 
 class Store:
@@ -1098,13 +1125,32 @@ class Store:
         best = max(rows, key=lambda r: r[2])
         return best[1], best[2]
 
-    def add_chain(self, conv: str, hs: list[str]) -> None:
+    def add_chain(self, conv: str, hs: list[str], hs_l: list[str] | None = None) -> None:
         with self.lock:
             self.db.executemany("INSERT OR IGNORE INTO chains VALUES(?,?,?)", [(h, conv, i) for i, h in enumerate(hs)])
+            if hs_l:
+                # 0.3.34: the same messages under the tools-independent chain, so a tools change can still find
+                # this conversation (see chain_lineage / prepare)
+                self.db.executemany("INSERT OR IGNORE INTO chains2 VALUES(?,?,?)",
+                                    [(h, conv, i) for i, h in enumerate(hs_l)])
+
+    def find_conv_lineage(self, hs: list[str]) -> tuple[str | None, int]:
+        """Conversation of the last known hash of the tools-independent chain, and its position (-1 if none)."""
+        with self.lock:
+            rows = self._in("SELECT h, conv, idx FROM chains2 WHERE h IN (?)", hs)
+        if not rows:
+            return None, -1
+        best = max(rows, key=lambda r: r[2])
+        return best[1], best[2]
 
     def has_successor(self, conv: str, idx: int) -> bool:
         with self.lock:
             return self.db.execute("SELECT 1 FROM chains WHERE conv=? AND idx=? LIMIT 1",
+                                   (conv, idx + 1)).fetchone() is not None
+
+    def has_successor_lineage(self, conv: str, idx: int) -> bool:
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM chains2 WHERE conv=? AND idx=? LIMIT 1",
                                    (conv, idx + 1)).fetchone() is not None
 
     def archive_many(self, rows: list[tuple], *, twin=False) -> None:
@@ -1356,14 +1402,14 @@ class Store:
 
     def segments(self, conv: str):
         with self.lock:
-            return self.db.execute("SELECT seg, cut_idx, cut_h, notes_msg, kind FROM segments WHERE conv=? "
-                                   "ORDER BY seg DESC", (conv,)).fetchall()
+            return self.db.execute("SELECT seg, cut_idx, cut_h, notes_msg, kind, cut_r, first_r FROM segments "
+                                   "WHERE conv=? ORDER BY seg DESC", (conv,)).fetchall()
 
-    def add_segment(self, conv, seg, cut_idx, cut_h, notes_msg, kind) -> None:
+    def add_segment(self, conv, seg, cut_idx, cut_h, notes_msg, kind, cut_r=None, first_r=None) -> None:
         with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO segments(conv, seg, cut_idx, cut_h, notes_msg, kind, created) "
-                            "VALUES(?,?,?,?,?,?,?)",
-                            (conv, seg, cut_idx, cut_h, notes_msg, kind, time.time()))
+            self.db.execute("INSERT OR REPLACE INTO segments(conv, seg, cut_idx, cut_h, notes_msg, kind, created, "
+                            "cut_r, first_r) VALUES(?,?,?,?,?,?,?,?,?)",
+                            (conv, seg, cut_idx, cut_h, notes_msg, kind, time.time(), cut_r, first_r))
 
     def inserts_for(self, hs: list[str], conv: str | None = None) -> dict[str, dict]:
         # Twin inserts have their own conversation namespace. Legacy OFF keys and writes stay unchanged:
@@ -1926,10 +1972,21 @@ class Manager:
         return self.L(OUT_PLACEHOLDER, OUT_PLACEHOLDER_EN).format(
             origin=origin_text(info, self.lang), n=n, rid=rid, rn=self.rn,
             head=head_text(orig).replace("\u00bb", "\"").replace("\u00ab", "\""))
-    def _segment_for(self, conv: str, hs: list[str]):
+    def _segment_for(self, conv: str, msgs: list, hs: list[str]):
         segs = self.store.segments(conv) if conv else []
-        for seg, cut_idx, cut_h, notes_msg, kind in segs:
-            if 0 < cut_idx <= len(hs) and hs[cut_idx - 1] == cut_h:
+        first = next((m for m in msgs if is_human_user(m)), None)
+        for seg, cut_idx, cut_h, notes_msg, kind, cut_r, first_r in segs:
+            if not 0 < cut_idx <= len(msgs):
+                continue
+            # 0.3.34: cut_h is the tools-seeded hash and dies with a tools change; cut_r is the hash of the cut
+            # message itself, so the segment survives that change (the text is the same, only the head differs).
+            # first_r is the conversation's task (its first human message): if that was rewritten, the notes of
+            # this segment describe a request that no longer exists - rebuild instead of applying it. It lives in
+            # the segment (not in the branch decision) so a refused request cannot resurrect it either.
+            if first_r and (first is None or msg_hash(first) != first_r):
+                continue
+            if (cut_idx <= len(hs) and hs[cut_idx - 1] == cut_h) or \
+                    (cut_r and msg_hash(msgs[cut_idx - 1]) == cut_r):
                 return seg, cut_idx, notes_msg, kind, bool(segs)
         return None, 0, None, None, bool(segs)
 
@@ -2331,8 +2388,21 @@ class Manager:
         msgs = list(req.get("messages") or [])
         client_tools = req.get("tools") or None
         hs = chain(msgs, client_tools)
+        hs_l = chain_lineage(msgs)
         events: list[dict] = []
         conv, known = self.store.find_conv(hs)
+        lineage = False
+        if conv is None and not hint:
+            # 0.3.34: the tools array is part of the tools-seeded chain, so enabling one MCP tool re-keys every
+            # hash and the conversation looked new (20/11/2026: 38 -> 49 tools, `new_conversation` with 913 messages
+            # and a segment A of 329,686 tokens for a 131,072 window). The lineage chain ignores the tools: it
+            # recovers the conversation, its archive and its segments. The KV prefix, the masks and the saved state
+            # stay bound to the exact prompt and are simply not found - the head really is different for the engine.
+            conv_l, known_l = self.store.find_conv_lineage(hs_l)
+            if conv_l is not None and known_l >= LINEAGE_MIN_MATCH:
+                conv, known, lineage = conv_l, known_l, True
+                events.append(self.journal.log("conv_rekey", conv=conv, known=known, messages=len(msgs),
+                                               fp=tools_fingerprint(client_tools)))
         if hint:
             conv = "c-" + H((self.conversation_namespace + "\0" + hint) if self.conversation_namespace else hint)[:16]
         existed = conv is not None and self.store.has_conv(conv)   # già nell'archivio prima di questa richiesta
@@ -2347,9 +2417,16 @@ class Manager:
             conv = "c" + H(self.conversation_namespace + "\0" + uuid.uuid4().hex)[:12] \
                 if self.conversation_namespace else "c" + uuid.uuid4().hex[:12]
             events.append(self.journal.log("new_conversation", conv=conv, messages=len(msgs)))
-        elif known < len(hs) - 1 and known >= 0 and self.store.has_successor(conv, known):
+        elif known < len(hs) - 1 and known >= 0 and (
+                self.store.has_successor_lineage(conv, known) if lineage
+                else self.store.has_successor(conv, known)):
             # un messaggio in posizione known+1 era già stato visto, ma diverso: modifica/rigenerazione = ramo
-            events.append(self.journal.log("branch", conv=conv, known=known, messages=len(msgs)))
+            first_h = next((i for i, m in enumerate(msgs) if is_human_user(m)), 0)
+            # journaled for the operator: the segment itself carries first_r, so _segment_for refuses it when the
+            # task was rewritten (the notes describe a request that no longer exists)
+            head_changed = known < first_h
+            events.append(self.journal.log("branch", conv=conv, known=known, messages=len(msgs),
+                                           head_changed=head_changed))
         # Persist first-use defaults before the chain makes this conversation discoverable.
         # If archiving/counting/scanning fails, a retry must not mistake our own partial
         # conversation for a pre-0.3.1 archive and inject legacy Italian instructions.
@@ -2364,6 +2441,7 @@ class Manager:
         # One mark allowance for the WHOLE request: history, intermediate replies and the final reply share it.
         self._twin_remaining = [TWIN_MARKS_PER_SCAN]
         self.store.add_chain(conv, hs)
+        self.store.add_chain(conv, hs, hs_l)
         now = time.time()
         rows = [(rid_for(i, m), conv, i, m.get("role"), m.get("name") or m.get("tool_call_id"),
                  content_text(m.get("content")), self.msg_tokens(m, False), now) for i, m in enumerate(msgs)]
@@ -2413,7 +2491,7 @@ class Manager:
         if split:
             tools_base = canonical_tools(tools_base) or []
 
-        seg, start, notes_msg, _, had_segments = self._segment_for(conv, hs)
+        seg, start, notes_msg, _, had_segments = self._segment_for(conv, msgs, hs)
         if upstream is not None and hasattr(upstream, "ctx"):
             upstream.ctx = (conv, seg or 0)     # autosave.Tracker: a chi appartiene ciò che Strata legge ora
         if upstream is not None and getattr(upstream, "truncwatch", None) is not None:
@@ -2491,7 +2569,7 @@ class Manager:
         if cfg.segments_enabled and est + tail + resp + cfg.reserve + 8 > cfg.window and upstream is not None:
             ev = self._switch(conv, req, msgs, hs, phys, origin, per, tools, seg or 0, upstream, est + tail, resp)
             events.extend(ev)
-            seg, start, notes_msg, _, _ = self._segment_for(conv, hs)
+            seg, start, notes_msg, _, _ = self._segment_for(conv, msgs, hs)
             pins_msg = self.store.segment_pins(conv, seg) if seg else None
             phys, origin = self.build(msgs, hs, start, notes_msg, pins_msg)
             tools = self.promote_tools(tools_base, catalog, phys, split=split)
@@ -3653,7 +3731,8 @@ class Manager:
                 _, c, kind, notes_msg, pins_msg, pins_ev = best
                 break
             c, kind = next_cut, next_kind
-        self.store.add_segment(conv, seg + 1, c, hs[c - 1], notes_msg, kind)
+        self.store.add_segment(conv, seg + 1, c, hs[c - 1], notes_msg, kind, msg_hash(msgs[c - 1]),
+                               msg_hash(first_user) if first_user is not None else None)
         self.store.set_segment_pins(conv, seg + 1, pins_msg)
         if pins_ev:
             events.append(pins_ev)

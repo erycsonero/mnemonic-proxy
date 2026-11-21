@@ -1854,7 +1854,7 @@ def make_handler(proxy: Proxy, client_key: str = ""):
                 c = parts[3]
                 store = proxy.store_for(conv=c) if hasattr(proxy, "store_for") else proxy.store
                 segs = [{"seg": s, "cut_index": ci, "kind": k, "notes": n}
-                        for s, ci, _, n, k in store.segments(c)]
+                        for s, ci, _, n, k, _r, _f in store.segments(c)]
                 return self._send(200, {"conversation_id": c, **store.stats(c), "segment_list": segs})
             if parts[:3] == ["v1", "strata", "journal"]:
                 return self._send(200, {"events": proxy.journal.mem[-200:]})

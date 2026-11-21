@@ -122,7 +122,7 @@ class TestNotesSkipped(Base):
             # 3) and that message is what the next segment is built from - nothing waits for an answer
             from ctxproxy.core import chain
             hs = chain(msgs, None)
-            seg, start, notes_msg, kind, found = self.proxy.mgr._segment_for(conv, hs)
+            seg, start, notes_msg, kind, found = self.proxy.mgr._segment_for(conv, msgs, hs)
             self.assertTrue(found)
             self.assertGreater(start, 0)
             self.assertIn("notes not available", notes_msg)
