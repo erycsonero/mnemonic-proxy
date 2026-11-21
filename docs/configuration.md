@@ -569,6 +569,7 @@ profile, an unknown field fails startup instead.
 | `data_dir` | "" | where the physical prompt of the outgoing segment is written when `slot_save` is on; empty = the `--data` folder |
 | `index_max_tokens` | 2000 | cap of the segment index block |
 | `keep_first_user` | true | carry the first user message over to a new segment |
+| `switch_wait_s` | 0 | one handoff at a time per conversation. A request that finds the handoff of its conversation already running waits up to this many seconds and then applies the segment the other one created, notes included (journal `switch_joined`), instead of paying a second full handoff; on timeout it journals `switch_concurrent` and switches anyway. While it waits it holds one `ThreadingHTTPServer` thread, so the wait is explicit; 0 takes no lock at all (the behaviour before this key) |
 | `recall_max_chars` | 24000 | character cap of one recall result (the token cap applies as well) |
 | `recall_struct_max_tokens` | 3500 | token cap of a structured recall result (`recall_struct`) |
 | `truncation_guard_max_tokens` | 16 | only answers up to this many tokens are replayed by `truncation_guard` |

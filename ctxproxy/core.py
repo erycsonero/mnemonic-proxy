@@ -287,6 +287,14 @@ class Config:
     keep_first_user: bool = True
     slot_save: bool = False         # SAVE di A via /slots/0?action=save prima dello switch
     seal_experimental: bool = False # "trucco del sigillo" (CLAUDE-ANSWER2 §1.2-a) prima del SAVE
+    # 0.3.34 switch_wait_s: overlapping requests of the SAME conversation used to run one handoff each (20/11/2026:
+    # three simultaneous requests, three 4-6 min handoffs of the same conversation, the same slot saved three times).
+    # The handoff is the shared and expensive part, so it gets one latch per conversation: a request that finds it
+    # taken waits up to this many seconds and then joins the segment the other one created (journal
+    # `switch_joined`) instead of paying a second handoff. On timeout it journals `switch_concurrent` and switches
+    # anyway; while it waits it holds one thread of ThreadingHTTPServer, and the client may give up first.
+    # 0 = off: no lock is taken at all, exactly the behaviour before this key.
+    switch_wait_s: float = 0.0
     # recall
     inject_recall: bool = True
     recall_max_chars: int = 24000
@@ -1635,6 +1643,9 @@ class Manager:
         # issue #90: qualifica del motore per la separazione catalogo-reso / array-di-grammatica (una volta)
         self._split_gate = NativeSplitGate(cfg, journal)
         self._tool_heads_fp: dict = {}   # conv -> impronta dell'elenco strumenti già registrato (evento tool_heads)
+        # 0.3.34: one latch per conversation around the handoff (Config.switch_wait_s), created on demand
+        self._switch_locks: dict = {}
+        self._switch_locks_mu = threading.Lock()
         self.question = ""           # ultima domanda dell'utente (recall_leaf_select), impostata dal server
         # ProfileProxy sets the concrete model here. Empty preserves the legacy hashes and conversation ids.
         self.conversation_namespace = ""
@@ -2567,7 +2578,8 @@ class Manager:
                 resp = max(floor, min(requested, cfg.window - est - tail - cfg.reserve - 8))
 
         if cfg.segments_enabled and est + tail + resp + cfg.reserve + 8 > cfg.window and upstream is not None:
-            ev = self._switch(conv, req, msgs, hs, phys, origin, per, tools, seg or 0, upstream, est + tail, resp)
+            ev = self._switch_latched(conv, req, msgs, hs, phys, origin, per, tools, seg or 0, upstream,
+                                      est + tail, resp)
             events.extend(ev)
             seg, start, notes_msg, _, _ = self._segment_for(conv, msgs, hs)
             pins_msg = self.store.segment_pins(conv, seg) if seg else None
@@ -3551,6 +3563,34 @@ class Manager:
             lines.append(line)
             used += t
         return "\n".join(lines)
+
+    def _switch_lock(self, conv: str) -> threading.Lock:
+        """One lock per conversation, created on demand. Locks are never removed: a conversation is a hash and its
+        entry is a few dozen bytes; dropping one while another request holds it would need a second registry."""
+        with self._switch_locks_mu:
+            return self._switch_locks.setdefault(conv, threading.Lock())
+
+    def _switch_latched(self, conv, req, msgs, hs, phys, origin, per, tools, seg, upstream, est, resp):
+        """0.3.34: at most one handoff at a time per conversation (Config.switch_wait_s). 0 keeps the old path
+        untouched - no lock is taken. Above 0, a request that finds the handoff of its conversation already running
+        waits up to that many seconds and then applies the segment the other request created (`switch_joined`)
+        instead of paying a second handoff; on timeout it journals `switch_concurrent` and switches anyway."""
+        wait = float(getattr(self.cfg, "switch_wait_s", 0) or 0)
+        if wait <= 0:
+            return self._switch(conv, req, msgs, hs, phys, origin, per, tools, seg, upstream, est, resp)
+        lk = self._switch_lock(conv)
+        if not lk.acquire(timeout=wait):
+            return [self.journal.log("switch_concurrent", conv=conv, waited=wait)] + \
+                self._switch(conv, req, msgs, hs, phys, origin, per, tools, seg, upstream, est, resp)
+        try:
+            # The waiting request computed `seg` before the other handoff finished; re-read it now. `seg` only grows,
+            # so a greater value is a segment this request can apply, notes included (the caller rebuilds phys).
+            other = self._segment_for(conv, msgs, hs)[0]
+            if other is not None and other > seg:
+                return [self.journal.log("switch_joined", conv=conv, seg=other)]
+            return self._switch(conv, req, msgs, hs, phys, origin, per, tools, seg, upstream, est, resp)
+        finally:
+            lk.release()
 
     def _switch(self, conv, req, msgs, hs, phys, origin, per, tools, seg, upstream, est, resp):
         cfg, events = self.cfg, []
