@@ -3454,10 +3454,20 @@ class Manager:
                                 "Action it was about to take (not executed):\n") + "\n".join(intents))
         return "\n\n".join(parts), "recovered"
 
-    def choose_cut(self, msgs, origin, per, start):
+    def choose_cut(self, msgs, origin, per, start, tail_floor: int = 0, tail_ceiling: int | None = None):
         """Indice client c da cui parte la coda di B. Preferenza: prima di un messaggio user umano con coda
         <= tail_max; altrimenti confine di gruppo (assistant dopo tool/user: chiamate e risultati completi).
-        Mai fra un assistant con tool_calls e i suoi risultati."""
+        Mai fra un assistant con tool_calls e i suoi risultati.
+
+        0.3.34: the tail is also what keeps A inside the window. `tail_floor` is the smallest tail that leaves
+        A + the notes instruction inside window - margin - the notes reserve; `tail_ceiling` the largest that
+        leaves B inside the window with its notes and index. tail_max stays a preference: when honouring it would
+        put A over the window, the cut moves to the smallest tail inside [tail_floor, tail_ceiling] (cheapest,
+        not earliest: the tail grows only as much as needed) and the caller journals switch_capped. When no
+        boundary is inside that interval, the old preference wins (smallest tail, cheap B) and the caller
+        journals switch_impossible.
+
+        -> (c, kind, tail_tokens), or (None, None, None)."""
         tail_from = {}
         acc = 0
         for j in range(len(origin) - 1, -1, -1):
@@ -3472,14 +3482,48 @@ class Manager:
         def ok_group(c):
             return msgs[c].get("role") == "assistant" and msgs[c - 1].get("role") in ("tool", "user")
 
-        for kind, pred in (("user", ok_user), ("group", ok_group)):
+        def boundaries(pred):
             for c in range(start + 1, n):
-                if c in tail_from and tail_from[c] <= self.cfg.tail_max and pred(c):
-                    return c, kind
+                if c in tail_from and pred(c):
+                    yield c, tail_from[c]
+
+        def earliest(limit: int):
+            """The old preference: the largest tail that fits under `limit` (the earliest boundary)."""
+            for kind, pred in (("user", ok_user), ("group", ok_group)):
+                for c, t in boundaries(pred):
+                    if t <= limit:
+                        if t >= tail_floor:
+                            return c, kind, t
+                        break      # later boundaries only shrink the tail: this kind cannot reach the floor
+            return None
+
+        def cheapest(limit: int):
+            """The smallest tail that still leaves A inside the window: grow it only as much as needed."""
+            for kind, pred in (("user", ok_user), ("group", ok_group)):
+                best = None
+                for c, t in boundaries(pred):
+                    if t < tail_floor:
+                        break      # later boundaries only shrink the tail
+                    if t <= limit:
+                        best = (c, kind, t)      # keep going: a later boundary is a smaller, cheaper tail
+                if best is not None:
+                    return best
+            return None
+
+        cap = self.cfg.tail_max if tail_ceiling is None else max(0, tail_ceiling)
+        got = earliest(min(self.cfg.tail_max, cap))   # the old preference, when it also leaves A inside
+        if got is None and cap > self.cfg.tail_max:
+            got = cheapest(cap)                       # tail_max is a preference: grow the tail only as needed
+        if got is not None:
+            return got
+        for kind, pred in (("user", ok_user), ("group", ok_group)):   # nothing leaves A and B both inside
+            for c, t in boundaries(pred):
+                if t <= self.cfg.tail_max:
+                    return c, kind, t
         for c in range(n - 1, start, -1):  # coda minima comunque valida
             if ok_user(c) or ok_group(c):
-                return c, "group-min"
-        return None, None
+                return c, "group-min", tail_from.get(c, 0)
+        return None, None, None
 
     def archive_index(self, msgs, upto: int, conv: str) -> str:
         calls = {}
@@ -3511,18 +3555,38 @@ class Manager:
     def _switch(self, conv, req, msgs, hs, phys, origin, per, tools, seg, upstream, est, resp):
         cfg, events = self.cfg, []
         start = next((i for i in origin if i is not None and i > 0), 0) if seg else 0
-        c, kind = self.choose_cut(msgs, origin, per, start)
+        # 0.3.34: both halves have to fit. A = est - tail <= window - margin - notes reserve - the instruction
+        # (the notes request is A + instruction and must leave the notes their room) and B = head + notes + index +
+        # tail <= window - margin - floor - reserve - 8, otherwise the request right after the switch would switch
+        # again. At the switch resp == floor (see prepare).
+        instr = {"role": "user", "content": self.L(NOTES_INSTRUCTION, NOTES_INSTRUCTION_EN).replace("{rn}", self.rn)}
+        head = max(0, est - sum(per))
+        note_reserve = min(int(cfg.notes_max_tokens), NOTES_ROOM)   # what notes_source keeps free (0.3.29+)
+        a_max = cfg.window - cfg.window_margin - note_reserve - self.msg_tokens(instr, False)
+        b_max = cfg.window - cfg.window_margin - max(0, resp) - cfg.reserve - 8
+        tail_floor = max(0, est - a_max)
+        tail_ceiling = max(0, b_max - head - note_reserve - int(cfg.index_max_tokens))
+        c, kind, tail = self.choose_cut(msgs, origin, per, start, tail_floor, tail_ceiling)
         if c is None:
             events.append(self.journal.log("switch_skipped", conv=conv, reason="nessun confine di taglio sicuro"))
             return events
+        tail = int(tail or 0)
+        if tail_floor > 0 and tail < tail_floor:
+            # No boundary leaves A inside the window: the old preference (small tail, cheap B) won. D2 keeps the
+            # seal and the SAVE honest; the note is written from a trimmed source. Journal the arithmetic.
+            events.append(self.journal.log("switch_impossible", conv=conv, est=est, tail=tail,
+                                           tail_floor=tail_floor, tail_ceiling=tail_ceiling, a_max=a_max,
+                                           b_max=b_max))
+        elif tail > cfg.tail_max:
+            events.append(self.journal.log("switch_capped", conv=conv, est=est, tail=tail, tail_max=cfg.tail_max,
+                                           tail_floor=tail_floor, tail_ceiling=tail_ceiling))
         params = {k: v for k, v in req.items() if k not in ("messages", "tools", "stream", "stream_options",
                                                              "max_tokens", "max_completion_tokens", "n", "tool_choice")}
         events.append(self.journal.log("freeze", conv=conv, seg=seg, est_tokens=est, response=resp,
-                                       window=cfg.window, cut_index=c, cut_kind=kind))
+                                       window=cfg.window, cut_index=c, cut_kind=kind, tail_tokens=tail))
         # 1) note di passaggio in coda ad A (stesso system/tool/reasoning: il prefisso resta in cache)
         t0 = time.time()
         notes, usage, finish, timings, status = "", {}, None, None, "fallback"
-        instr = {"role": "user", "content": self.L(NOTES_INSTRUCTION, NOTES_INSTRUCTION_EN).replace("{rn}", self.rn)}
         nbody = {**params, "tools": tools, "max_tokens": cfg.notes_max_tokens, "stream": False}
         if str(getattr(cfg, "notes_tool_choice", "auto")) == "none":
             nbody["tool_choice"] = "none"
