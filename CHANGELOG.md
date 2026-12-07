@@ -240,6 +240,24 @@
   indices, the mixed turn (one generation, one `receipt_guard` with `delivered`, the paired feedback at the next
   turn, tool-call pairing of the whole physical prompt), the blocked call never reaching the client, an engine
   error surfacing inside an `off` stream, and a client disconnect while calls are held.
+- **`run-strata-proxy.sh` finds the engine config in the layout of the installed Strata version.** Up to **0.2.15**
+  `setup.sh` writes `strata-<pack>.json` at the tree's root; since **0.2.16** it writes them to `terminal/`
+  (`setup.py:move_over_old_layout()` carries an old clone's root-level ones in, so a tree switched to a newer
+  version can hold both). The launcher only globbed the root, so on an updated install — the usual `~/Strata`
+  symlink pointing at the version in use — it found nothing, passed no `--tokenizer` and silently fell back to
+  `chars/3.5`, with `slot_dir` left at the `$STRATA_DIR/sessions` convention. Both places are now read; a file
+  reachable through both, and a pack described twice with the same content, count once, so a copy left behind does
+  not turn a single-pack install into an ambiguous one. The tie-break is unchanged: the `model` that `/v1/status`
+  reports picks the file (the packs of one install share a port), the URL port only when the engine names no model.
+  Tests: `tests/test_setup_scripts.py::RunScriptTests` — the new `test_tokenizer_deduced_from_the_terminal_layout`,
+  `test_terminal_layout_with_several_packs_uses_the_engine_model` (the real 0.2.28 folder: four packs, one port) and
+  `test_the_same_pack_in_both_layouts_is_still_one_choice`, plus the old-layout ones, which keep passing. Found on
+  the same run: a `CONFIG` naming a folder that does not exist yet (`CONFIG=/tmp/run/config.json`) made `cp` fail
+  with its own message, leaked a Python traceback, and ended the run with «could not read … (invalid JSON?)» — a
+  folder problem blamed on the JSON. The folder is now created (both levels), and a file that cannot be written
+  stops with one line naming it and the folder to check, before anything runs. Tests:
+  `test_config_in_a_missing_folder_is_created_there` and
+  `test_config_that_cannot_be_created_fails_without_blaming_the_json`.
 
 ## 0.3.31 — 2026-11-17
 

@@ -48,7 +48,10 @@ against a mock engine and with short real client runs, not yet on long real sess
   restore times were not re-measured there (see [Saved state, measured](benchmarks.md#saved-state-measured)).
   `setup.sh` and `run-strata-proxy.sh` in the repository root (a venv, then the proxy in front of a running
   Strata, `slot_dir` read from the Strata config) were contributed and are covered by unit tests; they are not yet
-  tested by the maintainer on a real Strata install.
+  tested by the maintainer on a real Strata install. The launcher reads the engine config wherever the installed
+  version keeps it — the tree's root up to Strata 0.2.15, `terminal/` since 0.2.16 — and takes `tokenizer` and
+  `slot_dir` from the file of the pack the engine in use reports, so a `~/Strata` symlink pointing at the version
+  in use needs no path in the script.
 
   `examples/config.example.json` is the configuration used with session files;
   `examples/config.official-strata.json` the one for Strata without `--slot-save-path` (or older than 0.1.40).

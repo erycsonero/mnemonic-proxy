@@ -256,18 +256,21 @@ def strata_dir(tree, slot_path):
     return d
 
 
-def strata_configs(tree, name, items):
+def strata_configs(tree, name, items, sub=""):
     """a 'Strata' folder with several engine JSONs: items = [(model, tokenizer, port, slot)].
 
     Simulates a multi-pack install: each config points to its own pack's tokenizer
     and slot dir, and the launcher must pick the file of the engine in use, not
-    the first one in alphabetical order.
+    the first one in alphabetical order. `sub="terminal"` writes them where Strata
+    0.2.16 and later keep them (older trees keep them at the folder's root).
     """
     d = os.path.join(tree, name)
     os.makedirs(d, exist_ok=True)
+    home = os.path.join(d, sub) if sub else d
+    os.makedirs(home, exist_ok=True)
     for model, tok, port, slot in items:
         os.makedirs(tok, exist_ok=True)
-        with open(os.path.join(d, "strata-%s.json" % model), "w", encoding="utf-8") as fh:
+        with open(os.path.join(home, "strata-%s.json" % model), "w", encoding="utf-8") as fh:
             json.dump({"model_name": model, "port": port,
                        "slot_save_path": slot, "tokenizer": tok}, fh)
     return d
@@ -362,6 +365,65 @@ class RunScriptTests(unittest.TestCase):
         self.assertNotIn("--tokenizer", out)
         self.assertIn("chars/3.5", out)
 
+    def test_tokenizer_deduced_from_the_terminal_layout(self):
+        """Strata 0.2.16 and later keep `terminal/strata-*.json`; 0.2.15 and older kept
+        them at the tree's root. A folder in the new layout has to be read too: without
+        that, every updated install (a `~/Strata` symlink pointing at the new version)
+        silently drops to the chars/3.5 estimate and to the wrong sessions folder."""
+        stub_venv(self.tree, ".venv")
+        tok = os.path.join(self.tree, "tok_terminal")
+        slot = os.path.join(self.tree, "sess_terminal")
+        d = strata_configs(self.tree, "newlayout", [("swift", tok, 8080, slot)],
+                           sub="terminal")
+        rc, out = self.boot(extra={"TOKENIZER": "", "STRATA_DIR": d})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("tokenizer=" + tok, out)
+        self.assertIn("--tokenizer " + tok, out)
+        self.assertEqual(self.read_config()["slot_dir"], slot)
+
+    def test_terminal_layout_with_several_packs_uses_the_engine_model(self):
+        """The 0.2.28 folder as it really is: four packs in terminal/, all declaring the
+        same port (they are alternatives, one runs at a time). The model /v1/status
+        reports is what picks the tokenizer and the slot of the pack in use."""
+        stub_venv(self.tree, ".venv")
+        d = strata_configs(self.tree, "newlayout",
+                           [("qwen4-balanced", os.path.join(self.tree, "tokC"), 8080,
+                             os.path.join(self.tree, "sessC")),
+                            ("qwen4-compact", os.path.join(self.tree, "tokD"), 8080,
+                             os.path.join(self.tree, "sessD")),
+                            ("swift-1.5-iq3_xxs", os.path.join(self.tree, "tokE"), 8080,
+                             os.path.join(self.tree, "sessE"))],
+                           sub="terminal")
+        body = b'{"status":"ok","model":"swift-1.5-iq3_xxs","context":{"native":131072}}'
+        rc, out = self.boot(body=body, extra={"TOKENIZER": "", "STRATA_DIR": d})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--tokenizer " + os.path.join(self.tree, "tokE"), out)
+        self.assertNotIn("tokC", out)
+        self.assertNotIn("tokD", out)
+        self.assertEqual(self.read_config()["slot_dir"], os.path.join(self.tree, "sessE"))
+
+    def test_the_same_pack_in_both_layouts_is_still_one_choice(self):
+        """A tree carrying the pack both at the root and in terminal/ (an updated clone
+        that kept it, or a hand-made copy) is a single-pack install, not an ambiguous
+        one: the identical content is one candidate and it is used."""
+        stub_venv(self.tree, ".venv")
+        tok = os.path.join(self.tree, "tok_dois")
+        slot = os.path.join(self.tree, "sess_dois")
+        os.makedirs(tok, exist_ok=True)
+        # only the two copies of the same pack: the setUp file (a different config)
+        # would be a third candidate and a genuinely different one
+        os.remove(os.path.join(self.strata, "modelo.json"))
+        cfg = {"model_name": "swift", "port": 8080, "tokenizer": tok, "slot_save_path": slot}
+        for home in (self.strata, os.path.join(self.strata, "terminal")):
+            os.makedirs(home, exist_ok=True)
+            with open(os.path.join(home, "strata-swift.json"), "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh)
+        rc, out = self.boot(extra={"TOKENIZER": ""})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--tokenizer " + tok, out)
+        self.assertNotIn("not identified", out)
+        self.assertEqual(self.read_config()["slot_dir"], slot)
+
     def test_two_configs_without_identification_choose_nothing(self):
         """Two packs in the engine folder, no identifier of the engine in use: the
         launcher passes no --tokenizer and deduces no slot_dir. A file from another
@@ -452,6 +514,35 @@ class RunScriptTests(unittest.TestCase):
         self.assertNotIn("tokA", out)
         self.assertEqual(self.read_config()["slot_dir"], os.path.join(self.tree, "sessB"))
 
+    def test_two_configs_sharing_the_url_port_use_the_engine_model(self):
+        """A multi-pack install whose configs all declare the SAME port (the packs are
+        alternatives, each one running at a time on a port the others share): the port
+        cannot break the tie, and --tokenizer and slot_dir still have to come from the
+        pack of the model /v1/status reports. Without that rule the launcher drops to
+        the chars/3.5 estimate and puts the sessions of another pack in the config."""
+        stub_venv(self.tree, ".venv")
+        body = b'{"status":"ok","model":"swift","context":{"native":131072}}'
+        url, srv = serve(200, 0.0, body)
+        try:
+            port = int(url.rsplit(":", 1)[1])
+            d = strata_configs(self.tree, "multi",
+                               [("coder", os.path.join(self.tree, "tokA"), port,
+                                 os.path.join(self.tree, "sessA")),
+                                ("swift", os.path.join(self.tree, "tokB"), port,
+                                 os.path.join(self.tree, "sessB"))])
+            rc, out = run(["./run-strata-proxy.sh"], cwd=self.tree,
+                          env=self.env(url, {"TOKENIZER": "", "STRATA_DIR": d}))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(rc, 0, out)
+        stub = [l for l in out.splitlines() if l.startswith("[stub mnemonic-proxy]")]
+        self.assertEqual(len(stub), 1, out)
+        self.assertIn("--tokenizer " + os.path.join(self.tree, "tokB"), stub[0])
+        self.assertNotIn("tokA", out)
+        self.assertNotIn("not identified", out)
+        self.assertEqual(self.read_config()["slot_dir"], os.path.join(self.tree, "sessB"))
+
     def test_single_file_in_the_folder_keeps_the_behaviour(self):
         """A single JSON in the engine folder: tokenizer and slot_dir from that file,
         exactly as before the identification rule."""
@@ -500,6 +591,45 @@ class RunScriptTests(unittest.TestCase):
         self.assertNotIn("sessB", out)
         self.assertEqual(self.read_config()["slot_dir"],
                          os.path.join(self.tree, "sess_escolhida"))
+
+    def test_config_in_a_missing_folder_is_created_there(self):
+        """CONFIG may name a folder that does not exist yet (CONFIG=/tmp/run/config.json).
+        The script creates it and the run goes on: before, cp failed, a Python traceback
+        leaked and the run ended saying the JSON was invalid."""
+        stub_venv(self.tree, ".venv")
+        tok = os.path.join(self.tree, "tok_nova")
+        os.makedirs(tok, exist_ok=True)
+        with open(os.path.join(self.strata, "modelo.json"), "w", encoding="utf-8") as fh:
+            json.dump({"model_name": "nova", "port": 8080, "tokenizer": tok}, fh)
+        cfg = os.path.join(self.tree, "nova", "sub", "config.json")     # two levels missing
+        rc, out = self.boot(extra={"TOKENIZER": "", "CONFIG": cfg})
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("invalid JSON", out)
+        with open(cfg, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["slot_dir"], os.path.join(self.strata, "sessions"))
+        self.assertIn("--tokenizer " + tok, out)
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a folder the user cannot write, not root")
+    def test_config_that_cannot_be_created_fails_without_blaming_the_json(self):
+        """A CONFIG inside a folder without write permission: one clear line about the
+        file, not a cp message, a traceback and an 'invalid JSON?' verdict. Nothing is
+        run and no config is invented elsewhere."""
+        stub_venv(self.tree, ".venv")
+        ro = os.path.join(self.tree, "ro")
+        os.makedirs(ro)
+        os.chmod(ro, 0o500)
+        cfg = os.path.join(ro, "config.json")
+        try:
+            rc, out = self.boot(extra={"CONFIG": cfg})
+        finally:
+            os.chmod(ro, 0o700)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("could not create " + cfg, out)
+        self.assertNotIn("invalid JSON", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("[stub mnemonic-proxy]", out)
+        self.assertFalse(os.path.exists(cfg))
 
     def test_without_python_314_starts_and_creates_config_without_kv(self):
         stub_venv(self.tree, ".venv")                      # python without compression.zstd

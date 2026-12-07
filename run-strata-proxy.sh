@@ -98,24 +98,53 @@ venv_has "$VENV" || { echo "mnemonic-proxy not installed in $VENV (./setup.sh in
 KV_CAP=0; venv_zstd "$VENV" && KV_CAP=1
 
 # tokenizer and slot_dir: when not given, they are deduced from the engine config
-# (the "tokenizer" and "slot_save_path" keys in the JSON files of the Strata folder).
+# (the "tokenizer" and "slot_save_path" keys in the JSON files of the Strata folder;
+# only a JSON that looks like an engine config counts — model_name, port, tokenizer,
+# slot_save_path, exe, args — so a CMakePresets.json lying in the folder is not one).
+# The folder is read in both layouts: up to Strata 0.2.15 the configs sit at the
+# tree's root, since 0.2.16 they sit in terminal/ (the folder STRATA_DIR points to —
+# usually the ~/Strata symlink to the version in use — is the entry point, whatever
+# version is behind it).
 # With more than one config in the folder — a multi-pack install — the file is taken
-# only if the engine in use is identified (the "model" from /v1/status, or the port
-# in the URL): otherwise no --tokenizer and no deduced slot dir. A file picked at
-# random would give the numbers and sessions of a pack that is not the one in use.
+# only if the engine in use is identified: the "model" that /v1/status reports wins,
+# because the packs of one install are alternatives that usually SHARE a port (each
+# one runs at a time, the port alone cannot tell them apart), and the port in the URL
+# is only the fallback for an engine that names no model. Without either, no
+# --tokenizer and no deduced slot dir: a file picked at random would give the numbers
+# and sessions of a pack that is not the one in use.
 # TOKENIZER and SLOT_DIR given by the caller take precedence and skip the discovery.
 SLOT="${SLOT_DIR:-}"
 if [ -x "$VENV/bin/python" ] && { [ -z "$TOKENIZER" ] || [ -z "$SLOT" ]; }; then
   DISC=$("$VENV/bin/python" - "$STRATA_DIR" "$STRATA_URL" "$PROBE_TIMEOUT" <<'PY' 2>/dev/null
 import glob, json, os, sys
 base, url, to = sys.argv[1], sys.argv[2], float(sys.argv[3])
-cands = []
-for p in sorted(glob.glob(os.path.join(base, "*.json"))):
+# Where a Strata install keeps its engine configs depends on the version: up to
+# 0.2.15 setup.sh wrote them at the tree's root, since 0.2.16 it writes them to
+# terminal/ (setup.py:move_over_old_layout() carries a clone's old ones in, so a
+# tree switched to a newer version can hold both). Both places are read; a file
+# reachable through both — the same real path — and a pack described twice with
+# the same content (the same tokenizer and slot) count once, so a copy left behind
+# does not make a single-pack install look ambiguous.
+seen, paths = set(), []
+for pattern in ("*.json", os.path.join("terminal", "*.json")):
+    for p in sorted(glob.glob(os.path.join(base, pattern))):
+        real = os.path.realpath(p)
+        if real in seen:
+            continue
+        seen.add(real)
+        paths.append(p)
+cands, keys = [], set()
+for p in paths:
     try:
         cfg = json.load(open(p, encoding="utf-8"))
     except Exception:
         continue
-    if isinstance(cfg, dict):
+    if isinstance(cfg, dict) and any(k in cfg for k in
+            ("model_name", "port", "tokenizer", "slot_save_path", "exe", "args")):
+        key = json.dumps(cfg, sort_keys=True)
+        if key in keys:
+            continue
+        keys.add(key)
         cands.append(cfg)
 if not cands:
     print("NONE")
@@ -134,8 +163,12 @@ if len(cands) > 1:
             model = json.loads(r.read().decode("utf-8", "replace")).get("model")
     except Exception:
         pass
-    hits = [c for c in cands
-            if (model and c.get("model_name") == model) or (port is not None and c.get("port") == port)]
+    # the model the engine reports about itself is the tie-breaker: the packs of one
+    # install are alternatives, each running at a time on a port the others share, so
+    # the port only identifies the file when the engine names no model at all.
+    hits = [c for c in cands if model and c.get("model_name") == model]
+    if not hits and port is not None:
+        hits = [c for c in cands if c.get("port") == port]
     if len({json.dumps(c, sort_keys=True) for c in hits}) != 1:
         print("AMBIGUOUS %d" % len(cands))
         sys.exit(0)
@@ -153,7 +186,7 @@ PY
       [ -n "$SLOT" ] || SLOT=$(printf '%s\n' "$DISC" | sed -n '3p')
       ;;
     AMBIGUOUS*)
-      echo "[run-strata-proxy] ${DISC#AMBIGUOUS } engine configs in $STRATA_DIR, engine in use not identified (/v1/status reports no model and the URL port matches none)." >&2
+      echo "[run-strata-proxy] ${DISC#AMBIGUOUS } engine configs in $STRATA_DIR (its root and terminal/), engine in use not identified (no single config matches the \"model\" reported by /v1/status, and the URL port matches none or more than one)." >&2
       echo "No file chosen: --tokenizer not passed and slot_dir not deduced - the proxy counts chars / chars_per_token and sessions go to $STRATA_DIR/sessions." >&2
       ;;
   esac
@@ -165,7 +198,21 @@ fi
 # unless explicitly asked with KV_ARCHIVE=1 (experimental, needs Python >= 3.14).
 if [ ! -f "$CONFIG" ] && [ -f examples/config.example.json ]; then
   [ -n "$SLOT" ] || SLOT="$STRATA_DIR/sessions"
-  cp examples/config.example.json "$CONFIG"
+  # CONFIG may name a folder that does not exist yet (CONFIG=/tmp/run/config.json):
+  # create it, and if the file cannot be written say so here — the cp failing silently
+  # used to leak its own message, then a Python traceback, and the run ended blaming
+  # the JSON ("could not read ... invalid JSON?") for a folder problem.
+  CFG_DIR=$(dirname "$CONFIG")
+  if [ ! -d "$CFG_DIR" ]; then
+    mkdir -p "$CFG_DIR" 2>/dev/null || {
+      echo "[run-strata-proxy] could not create the folder of CONFIG: $CFG_DIR" >&2
+      exit 1
+    }
+  fi
+  if ! cp examples/config.example.json "$CONFIG" 2>/dev/null; then
+    echo "[run-strata-proxy] could not create $CONFIG (is $CFG_DIR writable?). Point CONFIG at a writable file, or create it from examples/config.example.json yourself." >&2
+    exit 1
+  fi
   KV_ON=0; [ "$KV_ARCHIVE" = 1 ] && [ "$KV_CAP" = 1 ] && KV_ON=1
   if [ -x "$VENV/bin/python" ]; then
     "$VENV/bin/python" - "$CONFIG" "$SLOT" "$KV_ON" <<'PY'
