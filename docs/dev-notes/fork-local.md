@@ -100,15 +100,48 @@ estimated **495** (6 % over, safe).
 The data folder is `./data-ollama` on purpose: two engines in one `./data` would mix in the round report
 (`J=./data-ollama/journal.jsonl ./round-report.sh`).
 
+## 7. `toolfix` — a tool call written as text is put back where the client can run it
+
+`ctxproxy/toolfix.py` + `ctxproxy/server.py` (`_toolfix`, `_toolfix_emit/apply/give_back/ask`).
+
+A turn closed with `stop` and no call, whose text **is** a call (some models print the call instead of emitting
+it), is not a final answer: the client would read it as "task completed" and run nothing. `toolfix` recognises the
+block (`looks_like_call_start`, `find_call(s)`, declared names), puts it back in the tool-call channel and lets
+the client run it. The hold is bounded by `tool_call_hold_max_chars` (default 4096, so a long prose answer is
+never held), and a block the engine refused is surfaced as `strata_rejected_tool_calls` (journal, not log).
+Tests: `tests/test_tool_call_recovery.py` (16).
+
+## 8. `notes_retry` — ask for the handoff notes again when the reply is not clean
+
+`ctxproxy/core.py`: `notes_retry` (0 = off), `notes_retry_tool_choice` (default `none`), `notes_retry_min_tokens`
+(default 1024).
+
+The model sometimes answers the notes request with something that is not the notes. `notes_retry` asks again, up
+to 5 attempts; `notes_retry_tool_choice` forbids a call on the retry only when an earlier attempt answered with
+one, and `notes_retry_min_tokens` keeps the retry for the **degenerate** note (a small-but-valid note is not
+retried). Tests: `tests/test_notes_retry.py` (11).
+
+## 9. Handoff notes near the window, segments and the `tools` array
+
+- the notes budget is preserved at the context limits (and the configured reasoning allowance is kept when the
+  notes fit — 0.3.31 review);
+- the handoff source is found by **binary search** instead of one count per group;
+- a segment is **never sealed over the window**, and a slot is never saved that the seal did not leave on A;
+- **one handoff at a time** per conversation, and the cut is sized so A and B both fit the window;
+- **Cline tool names** are recognised in the receipt guard;
+- a change of the **`tools` array** keeps the conversation and its segments (no new conversation).
+
+Tests: the relevant cases live in the suite (`tests/`), run in CI on every push.
+
 ## Tests
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-Last run: **1294 tests, 1 failure, 25 skipped**. The failure is `test_forget.TestForgetHTTP.
-test_sigint_exits_promptly_with_idle_keepalive_connection`, a timing test that passes 3/3 when run alone: it fails
-under the load of the whole suite on this machine, before and independently of these changes.
+Last full run: **green in CI** (1303 tests, Ubuntu and Windows, Python 3.10 and 3.14) at `949b0a8`. Locally the
+known timing test `test_forget.TestForgetHTTP.test_sigint_exits_promptly_with_idle_keepalive_connection` can fail
+under the load of the whole suite and passes 3/3 alone (pre-existing, unrelated to these changes).
 
 ## What is deliberately **not** here
 
@@ -121,7 +154,10 @@ under the load of the whole suite on this machine, before and independently of t
 ## Working with both remotes
 
 ```sh
-git fetch origin            # upstream
-git rebase origin/main      # or merge, when the upstream moves
-git push fork feat/switch-latch
+git fetch upstream main:main       # main = upstream tip (fast-forward only)
+git rebase main                    # on `local`
+git push --force-with-lease origin local
 ```
+
+See [`FORK.md`](../../FORK.md) for the branch model (`main` mirror, `local` patch set) and
+[`sync-upstream.sh`](../../sync-upstream.sh) for the one-command version.
