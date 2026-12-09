@@ -3,7 +3,7 @@
 Fork of [`lastreload/mnemonic-proxy`](https://github.com/lastreload/mnemonic-proxy) that carries a few changes kept
 **outside the upstream**. The upstream's `README.md` and `CHANGELOG.md` are left **untouched on purpose**, so that
 rebasing onto it stays clean: everything local lives in this file, in [`CHANGELOG-local.md`](CHANGELOG-local.md)
-(history) and in [`docs/fork-local.md`](docs/fork-local.md) (evidence and tests).
+(history) and in [`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md) (evidence and tests).
 
 ## What changes here
 
@@ -16,6 +16,9 @@ rebasing onto it stays clean: everything local lives in this file, in [`CHANGELO
   silently estimating chars/3.5.
 - **`round-report.sh`**, the round report: premise/recall, compaction, clamps, tool calls, per conversation and a
   traffic light, with `--all` (counting mode and its transitions) and `--live` (the actual prompt).
+- **`run-ollama-proxy.sh`**, the launcher for a local Ollama: it probes `/api/version` + `/api/ps` (Ollama has no
+  `/v1/status`), passes no config (the window comes from the engine) and stops, with the `systemctl` fix, when the
+  model runs below the 16384-token minimum that Ollama's default (4096) produces.
 
 ## How to update from the upstream
 
@@ -33,5 +36,5 @@ else pushed meanwhile. Remotes: `origin` = upstream, `fork` = this fork.
 | file | what |
 |---|---|
 | [`CHANGELOG-local.md`](CHANGELOG-local.md) | dated history of the local changes |
-| [`docs/fork-local.md`](docs/fork-local.md) | per change: what, why, the live case, the test that pins it |
+| [`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md) | per change: what, why, the live case, the test that pins it |
 | `README.md`, `CHANGELOG.md` | the upstream's, unchanged |

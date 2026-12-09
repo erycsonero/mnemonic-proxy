@@ -2,7 +2,7 @@
 
 Changes made in this fork and not in
 [`lastreload/mnemonic-proxy`](https://github.com/lastreload/mnemonic-proxy). Newest first.
-The evidence and the test behind each one: [`docs/fork-local.md`](docs/fork-local.md).
+The evidence and the test behind each one: [`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md).
 
 ## 2026-12-09
 
@@ -20,3 +20,10 @@ The evidence and the test behind each one: [`docs/fork-local.md`](docs/fork-loca
 - **`round-report.sh`**: the full round report (premise/recall, compaction, clamps, tool calls, per conversation,
   traffic light; `--all` with the counting mode and its transitions; `--live` with the actual prompt). The
   Portuguese `verifica-rodada.sh` stays on the author's machine only (gitignored).
+- **`run-ollama-proxy.sh`**: the same launcher as `run-strata-proxy.sh`, for a local Ollama. It probes
+  `/api/version` + `/api/ps` (the proxy recognises Ollama by those; there is no `/v1/status`), passes **no config**
+  (the window is read from the engine before every request) and keeps its own `./data-ollama`. Live 09/12/2026:
+  with the service's default context (4096) every request would be refused (HTTP 400), so the script reads the
+  loaded context and stops with the `OLLAMA_CONTEXT_LENGTH` fix; with 32768 it starts with `window=32768`. Without
+  a tokenizer chars/3.5 estimated 290 tokens for a 466-token prompt (38 % short); the qwen35 pack tokenizer
+  (`Strata-data/packs/iq3_xxs/tokenizer`) counted 495 (6 % over, safe).

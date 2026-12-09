@@ -44,7 +44,7 @@ def make_tree():
     if r.returncode != 0:
         raise RuntimeError("git archive failed: " + r.stderr.decode()[:200])
     subprocess.run(["tar", "-x", "-C", tmp], input=r.stdout, check=True)
-    for name in ("setup.sh", "run-strata-proxy.sh"):
+    for name in ("setup.sh", "run-strata-proxy.sh", "run-ollama-proxy.sh"):
         shutil.copy(os.path.join(ROOT, name), os.path.join(tmp, name))
     return tmp
 
@@ -303,6 +303,43 @@ def serve(code=200, sleep=0.0, body=None):
     srv = HTTPServer(("127.0.0.1", 0), h)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return "http://127.0.0.1:%d" % srv.server_address[1], srv
+
+
+class _OllamaHandler(BaseHTTPRequestHandler):
+    """Fake Ollama: the two endpoints enginectx.detect_flavor uses. `ctx` None = no
+    model loaded (a valid empty /api/ps); ps_ok False = a plain /v1 forwarder."""
+    ctx, ps_ok, version_ok = 32768, True, True
+    model = "ornith-clean:9b"
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass                      # the client already gave up: expected noise
+
+    def do_GET(self):
+        if self.path.startswith("/api/version") and self.version_ok:
+            self._json(200, {"version": "0.40.21"})
+        elif self.path.startswith("/api/ps") and self.ps_ok:
+            models = [] if self.ctx is None else [{"name": self.model, "context_length": self.ctx}]
+            self._json(200, {"models": models})
+        else:
+            self._json(404, {"error": "not found"})
+
+    def log_message(self, *a):
+        pass
+
+
+def ollama_serve(ctx=32768, ps_ok=True, version_ok=True):
+    h = type("H", (_OllamaHandler,), {"ctx": ctx, "ps_ok": ps_ok, "version_ok": version_ok})
+    srv = HTTPServer(("127.0.0.1", 0), h)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return "http://127.0.0.1:%d" % srv.server_address[1], srv
+
 
 
 
@@ -779,6 +816,95 @@ def python_without_pip(path):
 
 
 @unittest.skipIf(os.name == "nt", "bash scripts, Linux only")
+class OllamaScriptTests(unittest.TestCase):
+    """run-ollama-proxy.sh: the /api/version + /api/ps probe, no config by default,
+    the context the engine really runs with, and the small-context stop."""
+
+    def setUp(self):
+        self.tree = make_tree()
+        stub_venv(self.tree, ".venv")
+
+    def tearDown(self):
+        shutil.rmtree(self.tree, ignore_errors=True)
+
+    def env(self, url, extra=None):
+        e = {"SKIP_SETUP": "1", "OLLAMA_URL": url, "DATA": "./data-test",
+             "PORT": "8097", "PROBE_TIMEOUT": "2"}
+        e.update(extra or {})
+        return e
+
+    def boot(self, ctx=32768, extra=None, ps_ok=True, version_ok=True):
+        url, srv = ollama_serve(ctx, ps_ok, version_ok)
+        try:
+            return run(["./run-ollama-proxy.sh"], cwd=self.tree, env=self.env(url, extra))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_big_context_starts_without_a_config(self):
+        """Ollama reports its runtime context: the launcher passes no config (the
+        window comes from the engine) and no tokenizer unless one is given."""
+        rc, out = self.boot(ctx=32768)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ctx=32768", out)
+        self.assertIn("--data ./data-test", out)
+        self.assertNotIn("--config", out)
+        self.assertNotIn("--tokenizer", out)
+
+    def test_the_default_context_refuses_to_start_with_the_fix(self):
+        """4096 is Ollama's default and the proxy minimum is 16384: starting would
+        mean every request refused (HTTP 400). Stop with the systemctl fix."""
+        rc, out = self.boot(ctx=4096)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("minimum is 16384", out)
+        self.assertIn("OLLAMA_CONTEXT_LENGTH", out)
+
+    def test_allow_small_window_lets_it_start_for_testing(self):
+        rc, out = self.boot(ctx=4096, extra={"ALLOW_SMALL_WINDOW": "1"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARNING", out)
+
+    def test_no_model_loaded_starts_and_reads_the_context_later(self):
+        """An empty /api/ps is valid: the proxy loads the model on the first request
+        and reads the context again. The launcher must not stop on it."""
+        rc, out = self.boot(ctx=None)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("no model loaded", out)
+        self.assertIn("ctx=read on first request", out)
+
+    def test_a_plain_forwarder_is_rejected(self):
+        """A 200 on /api/version alone is not Ollama (gateways answer it): the
+        coherent /api/ps decides, exactly as enginectx.detect_flavor does."""
+        rc, out = self.boot(ps_ok=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("does not look like Ollama", out)
+
+    def test_connection_refused_says_how_to_start_it(self):
+        rc, out = run(["./run-ollama-proxy.sh"], cwd=self.tree,
+                      env=self.env("http://127.0.0.1:1", {"PROBE_TIMEOUT": "1"}))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("does not answer", out)
+
+    def test_missing_tokenizer_warns_and_starts_without_the_flag(self):
+        rc, out = self.boot(extra={"TOKENIZER": os.path.join(self.tree, "nope")})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("tokenizer not found", out)
+        self.assertNotIn("--tokenizer", out)
+
+    def test_config_is_forwarded_when_given(self):
+        with open(os.path.join(self.tree, "config-ollama.json"), "w", encoding="utf-8") as fh:
+            json.dump({"window": 32768}, fh)
+        rc, out = self.boot(extra={"CONFIG": "./config-ollama.json"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--config ./config-ollama.json", out)
+
+    def test_missing_config_is_an_error(self):
+        rc, out = self.boot(extra={"CONFIG": "./nope.json"})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("config file not found", out)
+
+
+@unittest.skipIf(os.name == "nt", "bash scripts, Linux only")
 class SetupScriptTests(unittest.TestCase):
     """setup.sh: checking without Python 3.14 and watched paths before any rm -rf."""
 
@@ -802,7 +928,7 @@ class SetupScriptTests(unittest.TestCase):
         return run(["./setup.sh"] + list(args), cwd=self.tree, env=env or {}, timeout=600)
 
     def test_posix_and_bash_syntax(self):
-        for name in ("setup.sh", "run-strata-proxy.sh"):
+        for name in ("setup.sh", "run-strata-proxy.sh", "run-ollama-proxy.sh"):
             for shell in ("sh", "bash"):
                 if shutil.which(shell) is None:
                     continue

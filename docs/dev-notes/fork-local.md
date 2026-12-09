@@ -9,7 +9,7 @@ justify each one, so the fork can move on its own.
 - branch: `feat/switch-latch`
 - base commit: `8ad41ff`
 
-Summary and update procedure: [`FORK.md`](../FORK.md). Dated history: [`CHANGELOG-local.md`](../CHANGELOG-local.md).
+Summary and update procedure: [`FORK.md`](../../FORK.md). Dated history: [`CHANGELOG-local.md`](../../CHANGELOG-local.md).
 
 Nothing below changes the on-disk contract (journal, archive, receipts): a session started with the upstream
 build keeps working, and a session started here keeps working after a rebase onto it.
@@ -73,6 +73,32 @@ per conversation, and a traffic-light verdict. `--all` lists every round with `c
 number of proxy injections/receipts and whether the question target was in the prompt.
 
 It is read-only: it opens the journal and, when present, `archive.sqlite` with `mode=ro`. It never writes.
+
+## 6. `run-ollama-proxy.sh` — the launcher for Ollama
+
+`run-ollama-proxy.sh`. The same shape as `run-strata-proxy.sh`, for an Ollama server that is already running
+(`/api/version`). Three deliberate differences:
+
+* **Probe.** Ollama has no `/v1/status`; `ctxproxy/enginectx.py:detect_flavor` recognises it by `/api/version`
+  plus a coherent `/api/ps`. The script probes exactly that, so a plain `/v1` forwarder is rejected.
+* **No config by default.** Ollama reports the context it really runs with (`models[].context_length` in
+  `/api/ps`) and the proxy reads it before every request; a config `window` is only an upper bound and a bigger
+  one refuses the start (`engines.window_mismatch`). The Strata `config.json` (`slot_dir`, `kv_archive`) does not
+  apply to Ollama's base mode.
+* **Context diagnosis.** Ollama cuts an over-long prompt in silence and its default is 4096, below the proxy
+  minimum of 16384: the script reads the loaded context and stops with the fix (`OLLAMA_CONTEXT_LENGTH=32768` on
+  the service); `ALLOW_SMALL_WINDOW=1` gets through for testing.
+
+Live 09/12/2026, `ornith-clean:9b` (qwen35, Q4_K_M, 100 % GPU): the service had no `OLLAMA_CONTEXT_LENGTH`, the
+model ran at **4096** and the script refused to start with the `systemctl` fix; a second `ollama serve` with
+`OLLAMA_CONTEXT_LENGTH=32768` made it start with `window=32768 (read from ollama before each request)` and a real
+`/v1/chat/completions` returned 200 (`prompt_tokens` 466, `window_guard window=32768`). Token counting: without
+`--tokenizer` chars/3.5 estimated **290** tokens for a 466-token prompt (38 % short — the engine would cut); the
+qwen35 pack tokenizer (`Strata-data/packs/iq3_xxs/tokenizer`, same family) loaded as `exact:tokenizer` and
+estimated **495** (6 % over, safe).
+
+The data folder is `./data-ollama` on purpose: two engines in one `./data` would mix in the round report
+(`J=./data-ollama/journal.jsonl ./round-report.sh`).
 
 ## Tests
 
