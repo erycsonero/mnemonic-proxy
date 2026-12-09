@@ -370,3 +370,22 @@ The retry work stays on its own branch, as you suggested — it will come as its
 Conclusion of the review: *"The accounting fixes are technically verified, but this does not establish a quality
 improvement. I'm leaving the PR open and unmerged rather than presenting larger notes as a demonstrated win."*
 The open question is the invented recall IDs; the PR stays open, upstream's call.
+
+## Measurement on a real session (this fork, 2026-12-09)
+
+The fork's own 4-hour session (oh-my-pi → Strata, the patches in place) measured with
+[`measure-note-ids.py`](measure-note-ids.py):
+
+| data folder | notes | ids cited | absent | notes with an absent id |
+|---|---|---|---|---|
+| 0.3.32 + patches (the session) | 31 | 3,114 | **8 (0.257 %)** | 3 (3/98, 3/102, 2/131 ids) |
+| 0.3.28 baseline (an older session) | 54 | 5,539 | **3 (0.054 %)** | 2 |
+
+None of the 8 is a near-miss of a valid id (no edit distance <= 2): they are invented, not mistyped, and the
+phenomenon appears on both sides. The patched session's journal has 0 `notes_skipped` and 0
+`engine_truncated`: the notes were not cut at the window edge. Observational (two different sessions, not a
+controlled comparison), but it does not support a systematic effect of the notes budget on the invented ids.
+
+```sh
+docs/fork/measure-note-ids.py ~/mp-0.3.32-retry/data
+```
