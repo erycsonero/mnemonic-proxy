@@ -20,21 +20,41 @@ rebasing onto it stays clean: everything local lives in this file, in [`CHANGELO
   `/v1/status`), passes no config (the window comes from the engine) and stops, with the `systemctl` fix, when the
   model runs below the 16384-token minimum that Ollama's default (4096) produces.
 
+## Branches and remotes
+
+| ref | what |
+|---|---|
+| `main` | mirror of `upstream/main` (the canonical repo). Never commit here; it only fast-forwards. |
+| `local` | the patch set: our commits on top of `main`. This is the branch published to the fork. |
+| `origin` | this fork (`erycsonero/mnemonic-proxy`) — where `local` and `main` are pushed |
+| `upstream` | `lastreload/mnemonic-proxy` — read-only |
+
 ## How to update from the upstream
 
 ```sh
-git fetch origin
-git rebase origin/main
-git push --force-with-lease fork local/main:main
+./sync-upstream.sh             # fetch, rebase local onto main, run the suite, push
+./sync-upstream.sh --no-push   # the same without publishing
 ```
 
-`--force-with-lease` is required because the rebase rewrites the local commit ids; the lease aborts if someone
-else pushed meanwhile. Remotes: `origin` = upstream, `fork` = this fork.
+or by hand:
+
+```sh
+git fetch upstream main:main     # main = the upstream tip, fast-forward only
+git checkout local && git rebase main
+.venv/bin/python -m unittest discover -s tests -t .
+git push --force-with-lease origin local
+```
+
+`main` is never rewritten (no force-push); only `local` is rebased. `--force-with-lease` aborts if the fork
+changed meanwhile. `git diff main..local` is exactly the patch set, and `git diff main..local -- README.md
+CHANGELOG.md` must stay empty (the upstream documentation is never edited). To send a patch upstream, branch
+from the mirror: `git checkout -b fix/x main`, cherry-pick it, push `origin fix/x`, open the PR.
 
 ## Where things are
 
 | file | what |
 |---|---|
 | [`CHANGELOG-local.md`](CHANGELOG-local.md) | dated history of the local changes |
+| [`sync-upstream.sh`](sync-upstream.sh) | fetch upstream → rebase `local` → test → push |
 | [`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md) | per change: what, why, the live case, the test that pins it |
 | `README.md`, `CHANGELOG.md` | the upstream's, unchanged |
