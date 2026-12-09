@@ -424,7 +424,7 @@ class Proxy:
                                              split=getattr(p, "grammar_tools", None) is not None)
             if twin_state is not None:
                 # State follows every physical recall round and counts THIS round without itself.
-                start = self.mgr._segment_for(p.conv, p.hs)[1]
+                start = self.mgr._segment_for(p.conv, msgs_c, p.hs)[1]
                 self._twin_tail = None
                 estimate = self.mgr.estimate(phys, tools_r)[0]
                 twin_state = {"role": "user", TWIN_STATE: True, "content": self.mgr.twin_state(
@@ -860,7 +860,7 @@ class Proxy:
         saved, self._twin_tail = getattr(self, "_twin_tail", None), None
         try:
             estimate = self.mgr.estimate(phys, tools)[0]
-            start = self.mgr._segment_for(p.conv, p.hs)[1]
+            start = self.mgr._segment_for(p.conv, msgs_c, p.hs)[1]
             text = self.mgr.twin_state(p.conv, msgs_c, p.hs, start, estimate)
         except Exception:  # noqa: BLE001  the previous block is a valid prompt; a guard failure is not fatal
             self._twin_tail = saved

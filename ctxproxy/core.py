@@ -1053,7 +1053,6 @@ CREATE TABLE IF NOT EXISTS archive(rid TEXT PRIMARY KEY, conv TEXT, idx INT, rol
     content TEXT, tokens INT, created REAL);
 CREATE INDEX IF NOT EXISTS archive_conv ON archive(conv, idx);
 CREATE TABLE IF NOT EXISTS chains(h TEXT PRIMARY KEY, conv TEXT, idx INT);
-CREATE TABLE IF NOT EXISTS chains2(h TEXT PRIMARY KEY, conv TEXT, idx INT);
 CREATE TABLE IF NOT EXISTS masks(h TEXT PRIMARY KEY, conv TEXT, idx INT, rid TEXT, tokens INT, created REAL);
 CREATE TABLE IF NOT EXISTS segments(conv TEXT, seg INT, cut_idx INT, cut_h TEXT, notes_msg TEXT, kind TEXT,
     created REAL, cut_r TEXT, first_r TEXT, PRIMARY KEY(conv, seg));
@@ -1147,10 +1146,15 @@ class Store:
         best = max(rows, key=lambda r: r[2])
         return best[1], best[2]
 
+    def _ensure_chains2(self) -> None:
+        """0.3.34 lineage table, created on first use (a fresh Store keeps the upstream schema and size)."""
+        self.db.execute("CREATE TABLE IF NOT EXISTS chains2(h TEXT PRIMARY KEY, conv TEXT, idx INT)")
+
     def add_chain(self, conv: str, hs: list[str], hs_l: list[str] | None = None) -> None:
         with self.lock:
             self.db.executemany("INSERT OR IGNORE INTO chains VALUES(?,?,?)", [(h, conv, i) for i, h in enumerate(hs)])
             if hs_l:
+                self._ensure_chains2()
                 # 0.3.34: the same messages under the tools-independent chain, so a tools change can still find
                 # this conversation (see chain_lineage / prepare)
                 self.db.executemany("INSERT OR IGNORE INTO chains2 VALUES(?,?,?)",
@@ -1159,6 +1163,7 @@ class Store:
     def find_conv_lineage(self, hs: list[str]) -> tuple[str | None, int]:
         """Conversation of the last known hash of the tools-independent chain, and its position (-1 if none)."""
         with self.lock:
+            self._ensure_chains2()
             rows = self._in("SELECT h, conv, idx FROM chains2 WHERE h IN (?)", hs)
         if not rows:
             return None, -1
@@ -1172,6 +1177,7 @@ class Store:
 
     def has_successor_lineage(self, conv: str, idx: int) -> bool:
         with self.lock:
+            self._ensure_chains2()
             return self.db.execute("SELECT 1 FROM chains2 WHERE conv=? AND idx=? LIMIT 1",
                                    (conv, idx + 1)).fetchone() is not None
 
@@ -3838,7 +3844,7 @@ class Manager:
                 best = (candidate_est, c, kind, notes_msg, pins_msg, pins_ev)
             if candidate_est + resp + cfg.reserve + 8 <= cfg.window:
                 break
-            next_cut, next_kind = self.choose_cut(msgs, origin, per, c)
+            next_cut, next_kind, _next_tail = self.choose_cut(msgs, origin, per, c, tail_floor, tail_ceiling)
             if next_cut is None:
                 # Later cuts can grow notes, pins and the index. Keep the cheapest
                 # candidate, allowing prepare() to clamp output as it normally does.
