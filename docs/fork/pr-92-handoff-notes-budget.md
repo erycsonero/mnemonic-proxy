@@ -373,17 +373,23 @@ The open question is the invented recall IDs; the PR stays open, upstream's call
 
 ## Measurement on a real session (this fork, 2026-12-09)
 
-The fork's own session of 2026-12-08 19:26 to 2026-12-09 (oh-my-pi to Strata, the patches in place,
-conversation `c-cff1f5409af81dfd`): **5 handoffs, 515 recall ids cited, 0 absent**. The check, with the
-script in this folder:
+Only one conversation in the last day has handoffs: the oh-my-pi one (`c-cff1f5409af81dfd`, tools
+read/bash/edit/ask/eval/glob/grep). The other conversations of the period (including the Cline one,
+`cc905806f8ee0`) have 0-6 requests and zero `notes`/`switch`.
+
+| seg | created | ids | absent | notes tokens | finish | handoff | attempts | ms |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 12-08 21:31 | 54 | 0 | 4,061 | stop | clean | 1 | 165,544 |
+| 2 | 12-08 22:17 | 112 | 0 | 4,822 | stop | clean | 1 | 110,964 |
+| 3 | 12-08 22:56 | 115 | 0 | 4,721 | stop | clean | 1 | 199,243 |
+| 4 | 12-08 23:28 | 113 | 0 | 3,267 | stop | clean | 1 | 104,161 |
+| 5 | 12-09 15:33 | 121 | 0 | 2,709 | stop | clean | 1 | 97,923 |
+
+**5 handoffs, 515 ids, 0 absent**, all `finish=stop`, all `clean`, no retry. The only absent ids in the
+whole data folder are the three November notes (8 of 3,114 = 0.26%), all `finish=stop` too; the only cut
+note (`finish=length`) had 0. Baseline 0.3.28: 3 of 5,539 (0.05%). No session was at the window edge, so
+this measures the normal case; a controlled A/B on a tight fixture is the next step.
 
 ```sh
 docs/fork/measure-note-ids.py ~/mp-0.3.32-retry/data --conv c-cff1f5409af81dfd
 ```
-
-The only absent ids in that data folder come from the **November** sessions (another day, same
-installation): 8 of 2,533 ids in 3 of 24 notes (0.32 %); all 31 notes together: 3,114 ids, 8 absent
-(0.257 %). The 0.3.28 baseline (another data folder, no patches): 3 of 5,539 (0.054 %) in 2 notes. None
-of the absent ids is a near-miss of a valid one (no edit distance <= 2): they are invented, not mistyped.
-The patched session's journal has 0 `notes_skipped` and 0 `engine_truncated`: the notes were never cut at
-the window edge.
