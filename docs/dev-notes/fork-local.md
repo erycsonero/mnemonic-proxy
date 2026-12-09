@@ -109,6 +109,7 @@ it), is not a final answer: the client would read it as "task completed" and run
 block (`looks_like_call_start`, `find_call(s)`, declared names), puts it back in the tool-call channel and lets
 the client run it. The hold is bounded by `tool_call_hold_max_chars` (default 4096, so a long prose answer is
 never held), and a block the engine refused is surfaced as `strata_rejected_tool_calls` (journal, not log).
+Live 19/11/2026: one turn closed with `stop` and no call, the call written as text — **one round of 2 h 26 lost**.
 Tests: `tests/test_tool_call_recovery.py` (16).
 
 ## 8. `notes_retry` — ask for the handoff notes again when the reply is not clean
@@ -119,7 +120,8 @@ Tests: `tests/test_tool_call_recovery.py` (16).
 The model sometimes answers the notes request with something that is not the notes. `notes_retry` asks again, up
 to 5 attempts; `notes_retry_tool_choice` forbids a call on the retry only when an earlier attempt answered with
 one, and `notes_retry_min_tokens` keeps the retry for the **degenerate** note (a small-but-valid note is not
-retried). Tests: `tests/test_notes_retry.py` (11).
+retried). Live: in one session a `recovered(35)` became a **4,444-token `clean`** — 58 tokens in ~2 s on the first
+retry, the full note on the second. Tests: `tests/test_notes_retry.py` (11).
 
 ## 9. Handoff notes near the window, segments and the `tools` array
 
@@ -130,6 +132,12 @@ retried). Tests: `tests/test_notes_retry.py` (11).
 - **one handoff at a time** per conversation, and the cut is sized so A and B both fit the window;
 - **Cline tool names** are recognised in the receipt guard;
 - a change of the **`tools` array** keeps the conversation and its segments (no new conversation).
+
+**Live evidence (PR #92, five runs of the same 4-hour OpenLDAP task):** 13 handoffs — **3 clamped** by the window
+guard (2,263 / 1,164 / 1,318 `max_tokens`), **2 cut** (`finish=length`, 976 and 493 tokens), **1 empty**; after the
+fix, nine handoffs with **22,494–24,083 tokens of room**, and a **2,521-token note** at a 3,199-token edge where
+the old arithmetic would have left ~500. The whole dossier (body and the author's comments of the open PR):
+[`pr-92-handoff-notes-budget.md`](pr-92-handoff-notes-budget.md).
 
 Tests: the relevant cases live in the suite (`tests/`), run in CI on every push.
 
