@@ -156,6 +156,23 @@ class TestQueryAndPathOfSameTurn(Base):
         out = self.mgr.recall(p.conv, {"path": "src/core.py"}, max_idx=lu, max_tokens=4000)
         self.assertIn("src/core.py", out)
 
+    def test_edit_with_path_in_the_input_header_is_a_fileop(self):
+        """The oh-my-pi `edit` carries the path in the input header, not in `path`.
+
+        Live 09/12/2026: scripts/init-host.sh was edited twice after the read (PUT 14-18, CUT 20) with
+        `{"input": "[scripts/init-host.sh#4895]..."}`; call_info saw no path, the edits never reached
+        fileops, and the model believed the archived read was the current file.
+        """
+        msgs = single_turn(35)
+        msgs += [{"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_e1", "type": "function",
+                     "function": {"name": "edit",
+                                  "arguments": json.dumps({"input": "[src/core.py#ABCD]\nPUT 1-1:\n+x"})}}]},
+                 {"role": "tool", "tool_call_id": "call_e1", "content": "Successfully updated"}]
+        p, lu = self.prepared(msgs)
+        ops = self.store.fileops(p.conv, "src/core.py", max_idx=lu)
+        self.assertIn("edit", [o[1] for o in ops])
+
 
 class TestStructuredRecallOfSameTurn(Base):
     cfg_over = {"recall_struct": True, "recall_multi": True, "recall_flex": True}
@@ -181,6 +198,50 @@ class TestStructuredRecallOfSameTurn(Base):
         # and an id of another conversation stays unknown on this path too
         self.assertIn("not found", self.mgr.recall(p.conv, {"id": "r000000000000", "mode": "output"},
                                                    max_idx=lu, max_tokens=4000))
+
+    def test_output_id_with_mode_output_returns_the_text_not_only_a_pointer(self):
+        """mode=output with an OUTPUT id must answer with the text: the pointer alone costs a second round.
+
+        Live case 09/12/2026: the handoff note cites the output id, the model asks for it with
+        mode=output, gets only "output id=r… comes from call id=a…" and has to ask again — one extra
+        round (35.8 s in that session). The text is small enough to be returned directly.
+        """
+        msgs = single_turn(35)
+        p, lu = self.prepared(msgs)
+        rid = rid_for(3, msgs[3])
+        out = self.mgr.recall(p.conv, {"id": rid, "mode": "output"}, max_idx=lu, max_tokens=4000)
+        self.assertNotIn("not found", out)
+        self.assertIn("line 0 of src/core.py", out)
+        # the call id still answers with the same text (both kinds alike, not just reachable)
+        aid = aid_for(2, msgs[2])
+        out_a = self.mgr.recall(p.conv, {"id": aid, "mode": "output"}, max_idx=lu, max_tokens=4000)
+        self.assertIn("line 0 of src/core.py", out_a)
+
+    def test_big_output_id_keeps_the_pointer(self):
+        """Above recall_pointer_over_tokens the pointer stays: spending the window is worse than a round."""
+        msgs = single_turn(5, size=20000)
+        p, lu = self.prepared(msgs)
+        rid = rid_for(3, msgs[3])
+        row = self.store.get(rid, p.conv)
+        self.assertIsNotNone(row)
+        self.assertGreater(self.mgr.cfg.recall_pointer_over_tokens, 0)
+        out = self.mgr.recall(p.conv, {"id": rid, "mode": "output"}, max_idx=lu, max_tokens=4000)
+        self.assertIn("comes from call id", out)
+
+    def test_single_output_id_returns_the_whole_text(self):
+        """One output inside the token budget: the answer is the whole text, not the 700-char excerpt.
+
+        Live 09/12/2026: docker-compose.yml (2.626 tokens) came back cut at 700 characters, so the
+        model paged with offset=1/640/1300 across four extra rounds. `_short(700)` is for LISTS of
+        outputs; a single one already has the fit() budget as its cap.
+        """
+        msgs = single_turn(35)
+        p, lu = self.prepared(msgs)
+        rid = rid_for(3, msgs[3])
+        out = self.mgr.recall(p.conv, {"id": rid, "mode": "output"}, max_idx=lu, max_tokens=6000)
+        self.assertIn("line 0 of src/core.py", out)
+        self.assertGreaterEqual(out.count("line 0 of src/core.py"), 100)
+        self.assertNotIn("\u2026", out[-40:])
 
 
 class TestSiblingBranchStaysExcluded(Base):

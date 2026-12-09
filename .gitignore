@@ -39,3 +39,6 @@ dist/
 *.zip
 *.gz
 uv.lock
+
+# local safety backups (not published)
+*.bak

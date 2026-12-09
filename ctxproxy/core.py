@@ -309,6 +309,10 @@ class Config:
     recall_multi: bool = False      # queries: [...] in una sola chiamata (fusione per rango)
     recall_flex: bool = False       # indice normalizzato (identificatori spezzati, radice leggera it/en)
     recall_struct_max_tokens: int = 3500  # tetto in token del risultato strutturato
+    # mode=output con l'id di un'USCITA: se l'uscita sta entro questo tetto si risponde col testo
+    # (come per l'id della chiamata, che e' cio' che il modello si aspetta); sopra, si risponde col
+    # puntatore alla chiamata, che risparmia contesto. Live 09/12/2026: il puntatore costava un round.
+    recall_pointer_over_tokens: int = 3000
     # selettore a sotto-blocco foglia (leafsel.py): con id o query su un'uscita strutturata (yaml, toml,
     # xml, json, tabelle) consegna solo le righe-chiave degli antenati + i blocchi foglia scelti dalla query e/o
     # dall'ultima domanda dell'utente, verbatim, con '⋮' e la riga per leggere tutto (offset). Parse incerto, offset
@@ -800,6 +804,16 @@ def call_info(m: dict) -> dict:
         a = _args(f.get("arguments"))
         a = a if isinstance(a, dict) else {}
         path = a.get("path") or a.get("file_path") or a.get("filePath") or ""
+        if not path:
+            # 0.3.33: il client oh-my-pi manda la path nell'header dell'input, non in `path`:
+            #   {"input": "[scripts/init-host.sh#4895]\nPUT 14-18:\n+..."}
+            # Senza questo, le modifiche non arrivano a fileops e il modello crede che la lettura
+            # archiviata sia il file attuale (live 09/12/2026: due edit invisibili su init-host.sh).
+            inp = a.get("input")
+            if isinstance(inp, str):
+                m = re.match(r"\s*\[([^\]\n#]+)#[0-9A-Za-z]+\]", inp)
+                if m:
+                    path = m.group(1).strip()
         cmd = a.get("command") or a.get("cmd") or ""
         out[c.get("id")] = {"name": f.get("name") or "?", "args": a, "path": str(path), "cmd": str(cmd)}
     return out

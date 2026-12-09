@@ -26,6 +26,10 @@ It is for you if you run a local model server (Strata, llama-server, Ollama, LM 
 any OpenAI-compatible server) and a coding agent (Claude Code, Codex, opencode, pi, Hermes, DeepSeek Harness, Continue), and you are tired
 of auto-compaction.
 
+> **Local fork.** This checkout carries local-only changes (recall, fileops and the round report) that are not in
+> `lastreload/mnemonic-proxy`. They are documented in [`docs/fork-local.md`](docs/fork-local.md), with the test and
+> the live case behind each one.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/lastreload/mnemonic-proxy/main/docs/assets/replay.gif" alt="Replay: a question answered from three hours earlier with one recall call" width="100%">
 </p>

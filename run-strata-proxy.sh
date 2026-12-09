@@ -17,6 +17,12 @@
 # SLOT_DIR are optional: when missing they are read from the config file of the
 # engine in use; without a tokenizer the proxy counts chars / 3.5, without a slot
 # dir sessions go to $STRATA_DIR/sessions.
+#
+# Tokenizer is checked before starting: if it cannot be found the proxy would count
+# chars / 3.5 and mask too early or too late (the journal shows it as
+# tool_heads.counting=estimated). The script warns loudly; REQUIRE_TOKENIZER (variable
+# below, default 0, the project contract) turns that into a fatal error (exit 3) instead of
+# a degraded session discovered hours later — set it in the environment of your service.
 STRATA_DIR="${STRATA_DIR:-$HOME/Strata}"
 TOKENIZER="${TOKENIZER:-}"
 STRATA_URL="${STRATA_URL:-http://127.0.0.1:8080}"
@@ -26,6 +32,11 @@ DATA="${DATA:-./data}"
 CONFIG="${CONFIG:-./config.json}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT:-3}"
 KV_ARCHIVE="${KV_ARCHIVE:-0}"   # 1: enable kv_archive in the generated config (experimental, needs Python >= 3.14)
+# Tokenizer: 0 = contrato de serie (avisa e sobe estimando chars/3.5); 1 = aborta (exit 3)
+# se nao encontrar o tokenizer ou se o caminho dado nao existir. Ligue o 1 no ambiente do
+# seu servico (REQUIRE_TOKENIZER=1 ./run-strata-proxy.sh) em vez de editar este arquivo:
+# a suite de testes fixa o contrato 0 (tests/test_setup_scripts.py).
+REQUIRE_TOKENIZER="${REQUIRE_TOKENIZER:-0}"
 # a number: without curl the python fallback does float(), and a non-numeric value
 # would give an empty HTTP code read as "the port answered"
 case "$PROBE_TIMEOUT" in ''|*[!0-9]*) PROBE_TIMEOUT=3 ;; esac
@@ -290,6 +301,34 @@ case "$CODE" in
     echo "Strata answered HTTP $CODE at $STRATA_URL/v1/status: the port answers, but it is not the engine (some other service, or the engine is down)." >&2
     exit 1 ;;
 esac
+
+# ---- tokenizer: nunca iniciar no escuro sem avisar ------------------------
+# Sem tokenizer o proxy conta chars/3.5: a estimativa erra para mais (mascara
+# cedo, perde janela) ou para menos (mascara tarde, arrisca window_guard
+# refused). O journal registra tool_heads.counting=estimated; este aviso evita
+# descobrir isso depois de horas de sessao. REQUIRE_TOKENIZER=1 (no topo) torna fatal.
+TOK_WARNED=0
+if [ -n "$TOKENIZER" ] && [ ! -d "$TOKENIZER" ] && [ "$REQUIRE_TOKENIZER" = "1" ]; then
+  echo "[run-strata-proxy] AVISO: tokenizer configurado mas inexistente: $TOKENIZER" >&2
+  echo "  a contagem sera ESTIMADA (chars/3.5); confira o caminho ou remova TOKENIZER." >&2
+  TOK_WARNED=1
+  TOKENIZER=""
+fi
+if [ -z "$TOKENIZER" ] && [ "$TOK_WARNED" = 0 ]; then
+  echo "=============================================================================" >&2
+  echo "[run-strata-proxy] AVISO: tokenizer NAO encontrado — a contagem sera ESTIMADA." >&2
+  echo "  O proxy vai mascarar com chars/3.5: a estimativa pode errar ~20% (para mais" >&2
+  echo "  ou para menos), gastando janela cedo ou arriscando 'window_guard refused'." >&2
+  echo "  Procurei o campo \"tokenizer\" nos configs do engine em:" >&2
+  echo "    $STRATA_DIR/*.json  e  $STRATA_DIR/terminal/*.json" >&2
+  echo "  Passe o caminho explicitamente:  TOKENIZER=/caminho/do/tokenizer $0" >&2
+  echo "  Para tratar isso como erro:      REQUIRE_TOKENIZER=1 $0" >&2
+  echo "=============================================================================" >&2
+fi
+if [ -z "$TOKENIZER" ] && [ "$REQUIRE_TOKENIZER" = "1" ]; then
+  echo "[run-strata-proxy] abortando (REQUIRE_TOKENIZER=1)." >&2
+  exit 3
+fi
 
 echo "[run-strata-proxy] venv=$VENV kv_archive=$([ "$WANT" = 1 ] && [ "$KV_CAP" = 1 ] && echo on || echo off) upstream=$STRATA_URL listen=$HOST:$PORT data=$DATA config=$CONFIG slot_dir=${EFF_SLOT:-?} tokenizer=$([ -n "$TOKENIZER" ] && echo "$TOKENIZER" || echo 'chars/3.5')"
 set --

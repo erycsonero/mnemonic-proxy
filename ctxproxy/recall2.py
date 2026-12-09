@@ -770,13 +770,23 @@ class Recall2:
         idx = r[2]
         by_out, by_args = self.sx.calls(conv)
         if mode in ("output", "uscita"):
-            outs = by_args.get(rid, [])
             if r[3] == "tool":
                 info = by_out.get(rid) or {}
-                return (self.L("[recall: l'uscita id=%s viene dalla chiamata id=%s del messaggio %s (%s)] -> %s id=%s",
-                               "[recall: output id=%s comes from call id=%s of message %s (%s)] -> %s id=%s")
-                        % (rid, info.get("args_rid"), (info.get("call_idx") or 0) + 1, info.get("link") or
-                           self.L("non collegata", "not linked"), self.rn, info.get("args_rid")))
+                src = info.get("args_rid")
+                limit = int(getattr(self.cfg, "recall_pointer_over_tokens", 3000))
+                # 0.3.33: l'id di un'USCITA risponde col testo, come l'id della chiamata — e' quello che il
+                # modello si aspetta e il puntatore costava un round intero (live 09/12/2026: 35,8 s). Sopra
+                # il tetto resta il puntatore: li' risparmiare contesto vale piu' di un round.
+                if src and (r[6] or 0) <= limit:
+                    rs = self._row(src, conv)
+                    if rs:
+                        rid, r, idx = src, rs, rs[2]
+                if r[3] == "tool":
+                    return (self.L("[recall: l'uscita id=%s viene dalla chiamata id=%s del messaggio %s (%s)] -> %s id=%s",
+                                   "[recall: output id=%s comes from call id=%s of message %s (%s)] -> %s id=%s")
+                            % (rid, info.get("args_rid"), (info.get("call_idx") or 0) + 1, info.get("link") or
+                               self.L("non collegata", "not linked"), self.rn, info.get("args_rid")))
+            outs = by_args.get(rid, [])
             if not outs:
                 return self.L("recall: nessuna uscita collegata agli argomenti id=%s",
                               "recall: no output linked to arguments id=%s") % rid
@@ -786,7 +796,11 @@ class Recall2:
                 ro = self._row(o, conv)
                 if ro:
                     info = by_out.get(o) or {}
-                    lines.append("%s\n%s" % (self.head(o, ro[2], ro[3], ro[6], conv, cuts), _short(ro[5] or "", 700)))
+                    # 0.3.33: com UM output o texto vai inteiro (o fit() e' o teto); o _short(700) e'
+                    # para LISTAS de saidas. Live 09/12/2026: docker-compose.yml (2.626 tokens) voltou
+                    # cortado em 700 chars e o modelo paginou com offset=1/640/1300 em quatro rounds.
+                    txt = _short(ro[5] or "", 700) if len(outs) > 1 else (ro[5] or "")
+                    lines.append("%s\n%s" % (self.head(o, ro[2], ro[3], ro[6], conv, cuts), txt))
                     if meta is not None:
                         meta.append({"rid": o, "idx": ro[2], "rank": len(meta), "tokens": ro[6]})
             return self.fit("\n".join(lines), int(getattr(self.cfg, "recall_struct_max_tokens", 3500)))
