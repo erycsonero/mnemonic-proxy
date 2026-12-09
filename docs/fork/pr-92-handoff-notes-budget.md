@@ -393,3 +393,11 @@ this measures the normal case; a controlled A/B on a tight fixture is the next s
 ```sh
 docs/fork/measure-note-ids.py ~/mp-0.3.32-retry/data --conv c-cff1f5409af81dfd
 ```
+
+## Decision (2026-12-09)
+
+No further comments on the PR. The maintainer's review of 2026-11-24 is the last word: the accounting is
+verified, the quality improvement is not demonstrated, and the PR stays **open and unmerged by his choice**.
+The draft above is kept for the day it is asked for, or for the day a controlled A/B exists (a tight fixture,
+the patch split vs the old one, N runs, counting invented ids) — observational data alone does not settle
+that question. The patch lives on in this fork (`local`), rebased on 0.3.34, with the schema/twin adaptations.
