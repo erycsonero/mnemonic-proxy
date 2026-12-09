@@ -83,4 +83,6 @@ the PR.
 | [`CHANGELOG-local.md`](CHANGELOG-local.md) | dated history of the local changes |
 | [`sync-upstream.sh`](sync-upstream.sh) | fetch upstream → rebase `local` → test → push |
 | [`docs/fork/fork-local.md`](docs/fork/fork-local.md) | per change: what, why, the live case, the test that pins it |
+| [`docs/fork/pr-92-handoff-notes-budget.md`](docs/fork/pr-92-handoff-notes-budget.md) | PR #92 dossier (body, comments, review) and the note-id measurement |
+| [`docs/fork/measure-note-ids.py`](docs/fork/measure-note-ids.py) | counts the recall ids in the notes that are absent from the archive |
 | `README.md`, `CHANGELOG.md` | the upstream's, unchanged |
