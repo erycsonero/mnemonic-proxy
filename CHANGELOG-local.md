@@ -2,7 +2,7 @@
 
 Changes made in this fork and not in
 [`lastreload/mnemonic-proxy`](https://github.com/lastreload/mnemonic-proxy). Newest first.
-The evidence and the test behind each one: [`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md).
+The evidence and the test behind each one: [`docs/fork/fork-local.md`](docs/fork/fork-local.md).
 
 ## 2026-11-15 — 2026-11-21 (documented 2026-12-09)
 
@@ -21,7 +21,7 @@ The evidence and the test behind each one: [`docs/dev-notes/fork-local.md`](docs
   handoff is done at a time per conversation. Cline tool names are recognised in the receipt guard. PR #92
   (offered upstream, still open): 13 handoffs — **3 clamped, 2 cut, 1 empty**; after the fix, nine handoffs with
   22.5–24.1K of room and a **2,521-token note** at a 3,199-token edge. Dossier:
-  [`docs/dev-notes/pr-92-handoff-notes-budget.md`](docs/dev-notes/pr-92-handoff-notes-budget.md).
+  [`docs/fork/pr-92-handoff-notes-budget.md`](docs/fork/pr-92-handoff-notes-budget.md).
 - **A change of the `tools` array keeps the conversation and its segments** — the client changing its tool set no
   longer starts a new conversation.
 

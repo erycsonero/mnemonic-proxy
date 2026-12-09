@@ -4,7 +4,7 @@ Fork of [`lastreload/mnemonic-proxy`](https://github.com/lastreload/mnemonic-pro
 **outside the upstream**. The upstream's `README.md` is never edited; a patch carries its own documentation in
 `CHANGELOG.md` and in the `docs/*.md` pages it belongs to (the project's convention), so rebasing stays
 predictable. Everything local lives in this file, in [`CHANGELOG-local.md`](CHANGELOG-local.md) (history) and in
-[`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md) (evidence and tests).
+[`docs/fork/fork-local.md`](docs/fork/fork-local.md) (evidence and tests).
 
 ## What changes here
 
@@ -32,7 +32,7 @@ The full list is the patch set itself — `git log --oneline main..local`. The m
   Cline tool names are recognised in the receipt guard. *(PR #92: 13 handoffs — 3 clamped, 2 cut, 1 empty; after
   the fix, nine handoffs with 22.5–24.1K of room, and a 2,521-token note at a 3,199-token edge where the old
   arithmetic would have left ~500)* — the whole dossier:
-  [`docs/dev-notes/pr-92-handoff-notes-budget.md`](docs/dev-notes/pr-92-handoff-notes-budget.md).
+  [`docs/fork/pr-92-handoff-notes-budget.md`](docs/fork/pr-92-handoff-notes-budget.md).
 - **The conversation (and its segments) survives a change of the `tools` array** — the client changing its tool
   set no longer starts a new conversation.
 - **The launcher warns — or stops, with `REQUIRE_TOKENIZER=1` — when the tokenizer is missing**, instead of
@@ -82,5 +82,5 @@ the PR.
 |---|---|
 | [`CHANGELOG-local.md`](CHANGELOG-local.md) | dated history of the local changes |
 | [`sync-upstream.sh`](sync-upstream.sh) | fetch upstream → rebase `local` → test → push |
-| [`docs/dev-notes/fork-local.md`](docs/dev-notes/fork-local.md) | per change: what, why, the live case, the test that pins it |
+| [`docs/fork/fork-local.md`](docs/fork/fork-local.md) | per change: what, why, the live case, the test that pins it |
 | `README.md`, `CHANGELOG.md` | the upstream's, unchanged |

@@ -7,7 +7,7 @@ Offered upstream as [lastreload/mnemonic-proxy#92](https://github.com/lastreload
 
 In this fork the patch is commit `bcd1188` ("fix: keep the configured reasoning allowance when the notes fit
 (0.3.31 review)"), which includes the follow-ups discussed in the comments below. `notes_retry` was out of scope
-there and lives in its own commits (`docs/dev-notes/fork-local.md` §8).
+there and lives in its own commits (`docs/fork/fork-local.md` §8).
 
 The body and the author's comments are ported here as offered, so the reasoning and the measurements are not
 lost with the open PR.
@@ -352,3 +352,21 @@ The small-budget and boundary cases are covered where you asked: `(1536, 50000, 
 
 The retry work stays on its own branch, as you suggested — it will come as its own PR once it has more sessions behind it.
 
+
+## Maintainer's review (maverde73, 2026-11-24)
+
+[Comment on the PR](https://github.com/lastreload/mnemonic-proxy/pull/92#issuecomment-7130879096) — summary:
+
+- re-checked the arithmetic and the tool-name guard independently after the rebase;
+- six-pair real-model comparison (PC4070TI, Qwen3.8 Flash Next GSQ-RCO IQ3_XXS, Strata, 131072): with a tight
+  handoff all six notes kept the same **23/23** reference facts, final answers gained and lost decisions, and
+  **all six continuations hit the 1318-token output limit** (completeness inconclusive);
+- five facts available only in the archive: the candidate delivered **5/5 in 3/3 runs** vs 2/3 for the baseline;
+- **candidate notes contained 23 unique recall IDs absent from their archive**, across two runs (baseline none),
+  and one nonexistent ID was called and returned no result;
+- baseline `3ac2d91`, candidate `1bee92d` (this PR's head `bcd1188` + their local `notes_max_tokens: 0` support);
+  the maintainer notes that these are not a conclusive attribution of the hallucinations to the patch.
+
+Conclusion of the review: *"The accounting fixes are technically verified, but this does not establish a quality
+improvement. I'm leaving the PR open and unmerged rather than presenting larger notes as a demonstrated win."*
+The open question is the invented recall IDs; the PR stays open, upstream's call.
