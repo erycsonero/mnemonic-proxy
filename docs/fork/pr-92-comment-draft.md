@@ -1,0 +1,31 @@
+# Draft comment for PR #92
+
+Data, not assertion. Method: `docs/fork/measure-note-ids.py` reads `archive.sqlite`, takes every id of
+the form `<r|t>` + 12 hex from `segments.notes_msg`, and checks it against `archive.rid`. An id absent
+from that table cannot be recalled; "near-miss" = edit distance <= 2 to a valid id.
+
+**Session of 2026-12-08 19:26 → 09/12** (oh-my-pi → Strata, the patches in place, conversation
+`c-cff1f5409af81dfd`): **5 handoffs, 515 ids cited, 0 absent** — per handoff 54, 112, 115, 113, 121 ids;
+notes tokens 2,709–4,822; all `finish=stop`; all `handoff_status=clean`.
+
+The only absent ids in the whole data folder (**31 handoffs, 3,114 ids, 8 absent = 0.26%**) are three
+notes of 20–21/11:
+
+| conv | seg | created | ids | absent | notes tokens | finish | handoff_status |
+|---|---|---|---|---|---|---|---|
+| `ca20f51e9d4a5` | 1 | 11-20 14:47 | 98 | 3 | 2,939 | `stop` | clean |
+| `ca20f51e9d4a5` | 2 | 11-20 15:24 | 102 | 3 | 3,996 | `stop` | clean |
+| `cb0a7a7db9d2f` | 1 | 11-21 23:42 | 131 | 2 | 1,456 | `stop` | clean |
+
+The other 28 handoffs have 0. The **only** handoff whose notes were cut (`finish=length`, 96 ids) had **0**
+absent. No absent id is a near-miss (no edit distance <= 2): they are invented, not mistyped. Journal of
+the whole folder: **0 `notes_skipped`, 0 `engine_truncated`**.
+
+Baseline, another data folder without the patches (0.3.28): 54 handoffs, 5,539 ids, 3 absent (0.05%),
+2 notes.
+
+What this supports: invented ids are rare (0.05–0.26%), appear in notes that were **not** cut, are not
+concentrated in short or `recovered` notes, and the rate with the patches is the same order as without
+them (8 events vs 3). What it does not support: a controlled attribution — the sessions differ. If useful,
+I can run a controlled A/B on the same fixture (the notes request with the patch's split vs the old one,
+N runs, same model, counting invented ids).
