@@ -24,6 +24,10 @@ the whole folder: **0 `notes_skipped`, 0 `engine_truncated`**.
 Baseline, another data folder without the patches (0.3.28): 54 handoffs, 5,539 ids, 3 absent (0.05%),
 2 notes.
 
+None of the sessions in that data folder was at the window edge (the notes request had room to spare every
+time), so this measures the normal case; the 23 ids in your comparison came from a tight fixture, which is
+why a controlled A/B would settle it.
+
 What this supports: invented ids are rare (0.05–0.26%), appear in notes that were **not** cut, are not
 concentrated in short or `recovered` notes, and the rate with the patches is the same order as without
 them (8 events vs 3). What it does not support: a controlled attribution — the sessions differ. If useful,
