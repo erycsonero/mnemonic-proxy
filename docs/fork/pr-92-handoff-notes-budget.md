@@ -373,19 +373,17 @@ The open question is the invented recall IDs; the PR stays open, upstream's call
 
 ## Measurement on a real session (this fork, 2026-12-09)
 
-The fork's own 4-hour session (oh-my-pi → Strata, the patches in place) measured with
-[`measure-note-ids.py`](measure-note-ids.py):
-
-| data folder | notes | ids cited | absent | notes with an absent id |
-|---|---|---|---|---|
-| 0.3.32 + patches (the session) | 31 | 3,114 | **8 (0.257 %)** | 3 (3/98, 3/102, 2/131 ids) |
-| 0.3.28 baseline (an older session) | 54 | 5,539 | **3 (0.054 %)** | 2 |
-
-None of the 8 is a near-miss of a valid id (no edit distance <= 2): they are invented, not mistyped, and the
-phenomenon appears on both sides. The patched session's journal has 0 `notes_skipped` and 0
-`engine_truncated`: the notes were not cut at the window edge. Observational (two different sessions, not a
-controlled comparison), but it does not support a systematic effect of the notes budget on the invented ids.
+The fork's own session of 2026-12-08 19:26 to 2026-12-09 (oh-my-pi to Strata, the patches in place,
+conversation `c-cff1f5409af81dfd`): **5 handoffs, 515 recall ids cited, 0 absent**. The check, with the
+script in this folder:
 
 ```sh
-docs/fork/measure-note-ids.py ~/mp-0.3.32-retry/data
+docs/fork/measure-note-ids.py ~/mp-0.3.32-retry/data --conv c-cff1f5409af81dfd
 ```
+
+The only absent ids in that data folder come from the **November** sessions (another day, same
+installation): 8 of 2,533 ids in 3 of 24 notes (0.32 %); all 31 notes together: 3,114 ids, 8 absent
+(0.257 %). The 0.3.28 baseline (another data folder, no patches): 3 of 5,539 (0.054 %) in 2 notes. None
+of the absent ids is a near-miss of a valid one (no edit distance <= 2): they are invented, not mistyped.
+The patched session's journal has 0 `notes_skipped` and 0 `engine_truncated`: the notes were never cut at
+the window edge.
