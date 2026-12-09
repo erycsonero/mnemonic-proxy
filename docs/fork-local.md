@@ -9,6 +9,8 @@ justify each one, so the fork can move on its own.
 - branch: `feat/switch-latch`
 - base commit: `8ad41ff`
 
+Summary and update procedure: [`FORK.md`](../FORK.md). Dated history: [`CHANGELOG-local.md`](../CHANGELOG-local.md).
+
 Nothing below changes the on-disk contract (journal, archive, receipts): a session started with the upstream
 build keeps working, and a session started here keeps working after a rebase onto it.
 
