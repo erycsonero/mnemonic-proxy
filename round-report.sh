@@ -1,22 +1,22 @@
 #!/bin/sh
-# Relatorio de uma rodada do mnemonic-proxy a partir do journal (append-only).
+# Round report for mnemonic-proxy, from the journal (append-only).
 #
-#   ./verifica-rodada.sh                 # ultima rodada (eventos apos o ultimo "startup")
-#   ./verifica-rodada.sh caminho.jsonl   # outro journal
-#   ./verifica-rodada.sh --all           # resumo de TODAS as rodadas (comparar versoes)
-#   ./verifica-rodada.sh --live          # + o ultimo request real (data/live/last_request.json)
-#   ./verifica-rodada.sh --no-color      # sem cores (tambem respeita NO_COLOR)
+#   ./round-report.sh                    # last round (events after the last "startup")
+#   ./round-report.sh path.jsonl         # another journal
+#   ./round-report.sh --all              # every round, one line each (compare versions)
+#   ./round-report.sh --live             # + the real last request (data/live/last_request.json)
+#   ./round-report.sh --no-color         # no colors (NO_COLOR is honoured too)
 #
-# Somente leitura: abre o journal e imprime. Nao escreve, nao chama o proxy.
+# Read-only: opens the journal and prints. It writes nothing and never calls the proxy.
 #
-# A secao "premissa" mede o que o proxy existe para fazer: manter o historico
-# fora da janela e traze-lo de volta quando o modelo pede (recall) ou quando o
-# proxy julga que ele vai precisar (auto_recall). Ali estao a taxa de acerto do
-# recall, o overlap, e quantos tokens de contexto ja passaram pela sessao.
+# The "premise" section measures what the proxy exists for: keeping the history
+# outside the window and bringing it back when the model asks (recall) or when the
+# proxy thinks it will need it (auto_recall). There are the recall hit rate,
+# the overlap, and how many tokens of context already went through the session.
 #
-# --live nao imprime o prompt (ele contem segredos): mostra so metadados, as
-# contagens de injecao/receipt, o cache do engine e se o alvo da pergunta
-# estava no prompt que o modelo realmente viu.
+# --live does not print the prompt (it holds secrets): labels only, the
+# injection/receipt counts, the engine cache and whether the question target
+# was in the prompt the model actually saw.
 J=""
 MODE="last"
 COLOR=0
@@ -26,13 +26,13 @@ for a in "$@"; do
     --all)      MODE="all" ;;
     --live)     LIVE=1 ;;
     --no-color) COLOR=0 ;;
-    -*)         echo "opcao desconhecida: $a" >&2; exit 2 ;;
+    -*)         echo "unknown option: $a" >&2; exit 2 ;;
     *)          J="$a" ;;
   esac
 done
 J="${J:-./data/journal.jsonl}"
 if [ ! -f "$J" ]; then
-  echo "journal nao encontrado: $J" >&2
+  echo "journal not found: $J" >&2
   exit 1
 fi
 [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && COLOR=1
@@ -55,7 +55,7 @@ for line in open(path, encoding="utf-8"):
     except ValueError:
         continue
 if not rows:
-    sys.exit("journal vazio: %s" % path)
+    sys.exit("empty journal: %s" % path)
 
 C = {"g": "\033[32m", "y": "\033[33m", "r": "\033[31m", "c": "\033[36m",
      "b": "\033[1m", "d": "\033[2m", "0": "\033[0m"}
@@ -128,7 +128,7 @@ def ev(rs, name):
 
 
 def rounds(all_rows):
-    """[(startup, [eventos da rodada])]"""
+    """[(startup, [round events])]"""
     idx = [i for i, r in enumerate(all_rows) if r.get("event") == "startup"]
     out = []
     for k, i in enumerate(idx):
@@ -138,7 +138,7 @@ def rounds(all_rows):
 
 
 def counting_of(rs):
-    """Modo de contagem da rodada: ex | est | cN | mix | - (sem tool_heads)."""
+    """Counting mode of the round: ex | est | cN | mix | - (no tool_heads)."""
     cnts = collections.Counter(str(h.get("counting")) for h in ev(rs, "tool_heads") if h.get("counting"))
     if not cnts:
         return "-"
@@ -170,7 +170,7 @@ def _is_literal(x):
 
 
 def alvos(text):
-    """(literais, termos com digito, termos longos) — nesta ordem de especificidade."""
+    """(literals, terms with a digit, long terms) — in this order of specificity."""
     toks = [x.strip(".,:;") for x in re.findall(r"[0-9A-Za-z_.:/-]{3,}", (text or "").lower())]
     lit, dig, rar = [], [], []
     for x in toks:
@@ -194,7 +194,7 @@ def archive_path(journal):
 
 
 def archive_contents(apath, rids):
-    """Conteudo das pecas por rid. Somente leitura (mode=ro); {} se nao der."""
+    """Content of the pieces by rid. Read-only (mode=ro); {} on failure."""
     if not apath or not rids:
         return {}
     try:
@@ -208,7 +208,7 @@ def archive_contents(apath, rids):
 
 
 def target_hits(sweep, apath):
-    """-> (alvo, k, n, lit_ok, lit_n, termos). Alvo = termo mais especifico com hit."""
+    """-> (target, k, n, lit_ok, lit_n, terms). Target = most specific term with a hit."""
     text = sweep.get("last_user") or ""
     if not text:
         args = sweep.get("args") or ""
@@ -255,7 +255,7 @@ def _text_of(m):
 
 
 def last_real_user(msgs):
-    """Ultima mensagem do usuario que nao e injecao do proxy nem lembrete do cliente."""
+    """Last user message that is neither a proxy injection nor a client reminder."""
     for m in reversed(msgs):
         if m.get("role") != "user":
             continue
@@ -279,15 +279,15 @@ def _perm(p):
 
 def show_live(journal, convs, req=None, counting=None):
     p = live_dump_path(journal)
-    sub("7. LIVE — o ultimo request que o modelo realmente viu")
+    sub("7. LIVE — the last request the model actually saw")
     if not os.path.exists(p):
-        kv("arquivo", "ausente (live_dump desligado ou ainda sem request)")
+        kv("file", "absent (live_dump off or no request yet)")
         kv("", p)
         return
     try:
         d = json.load(open(p, encoding="utf-8"))
     except (ValueError, OSError) as e:
-        kv("arquivo", "ilegivel: %s" % e)
+        kv("file", "unreadable: %s" % e)
         return
     msgs = d.get("messages") or []
     blob = json.dumps(msgs, ensure_ascii=False)
@@ -297,27 +297,27 @@ def show_live(journal, convs, req=None, counting=None):
     roles = collections.Counter(m.get("role") for m in msgs)
     size = os.path.getsize(p)
     human = ("%d B" % size) if size < 1024 else ("%s KB" % format(size // 1024, ","))
-    kv("arquivo", "%s  (%s, %s)" % (p, human,
+    kv("file", "%s  (%s, %s)" % (p, human,
        datetime.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%d/%m %H:%M")))
     same = d.get("conv") in convs
-    kv("conversa", "%s  seg %s round %s  %s" %
+    kv("conversation", "%s  seg %s round %s  %s" %
        (d.get("conv"), d.get("seg"), d.get("round"),
-        c("confere com a rodada", "g") if same else c("NAO e da rodada", "y")))
-    kv("mensagens", "%d  (system %d · user %d · assistant %d · tool %d)" %
+        c("matches the round", "g") if same else c("NOT from this round", "y")))
+    kv("messages", "%d  (system %d · user %d · assistant %d · tool %d)" %
        (len(msgs), roles.get("system", 0), roles.get("user", 0),
         roles.get("assistant", 0), roles.get("tool", 0)))
     pt = num(d, "prompt_tokens")
     kv("prompt", "%s tokens  ·  virtual %s  ·  max_out %s" %
        (format(pt, ","), format(num(d, "virtual_tokens"), ","), format(num(d, "max_tokens"), ",")))
     r = d.get("response") or {}
-    kv("resposta", "finish=%s  ·  completion %s  ·  tool_calls %s" %
+    kv("answer", "finish=%s  ·  completion %s  ·  tool_calls %s" %
        (r.get("finish_reason"), format(num(r, "completion_tokens"), ","),
         len(r.get("tool_calls") or [])))
     if pt:
-        kv("cache no engine", "cached %s (%s)  ·  prompt_read %s" %
+        kv("cache in the engine", "cached %s (%s)  ·  prompt_read %s" %
            (format(num(r, "cached_tokens"), ","), pct(num(r, "cached_tokens"), pt),
             format(num(r, "prompt_read"), ",")))
-    # --- calibracao: o que o proxy estimou x o que o engine contou x o journal
+    # --- calibration: what the proxy estimated x what the engine counted x the journal
     est = num(d, "est_tokens") or pt
     real = num(r, "prompt_tokens") or pt
     if real:
@@ -337,9 +337,9 @@ def show_live(journal, convs, req=None, counting=None):
         if difs:
             kv("journal x dump", c("divergencia: " + " · ".join(difs), "y"))
         else:
-            kv("journal x dump", c("confere (prompt, cache e prompt_read)", "g"))
-    kv("injecoes do proxy", "%d mensagens \"[context manager: ...]\"" % inj)
-    kv("receipts no prompt", "%d  (⟪ctx-archive⟫)" % receipts)
+            kv("journal x dump", c("match (prompt, cache and prompt_read)", "g"))
+    kv("proxy injections", "%d \"[context manager: ...]\" messages" % inj)
+    kv("receipts in the prompt", "%d  (⟪ctx-archive⟫)" % receipts)
     q = last_real_user(msgs)
     if q:
         lit, dig, rar = alvos(q)
@@ -347,33 +347,33 @@ def show_live(journal, convs, req=None, counting=None):
         if ordem:
             alvo = ordem[0]
             n = low.count(alvo.lower())
-            kv("alvo da pergunta", '"%s" → %d ocorrencia(s) no prompt  %s' %
-               (alvo, n, c("o modelo viu", "g") if n else c("NAO estava no prompt", "y")))
-        kv("pergunta", (q.strip().splitlines() or [""])[0][:70])
+            kv("question target", '"%s" → %d occurrence(s) in the prompt  %s' %
+               (alvo, n, c("the model saw it", "g") if n else c("NOT in the prompt", "y")))
+        kv("question", (q.strip().splitlines() or [""])[0][:70])
     perm = _perm(p)
     if perm[3:6] != "---" or perm[6:9] != "---":
-        kv("ATENCAO (privacidade)", "permissao %s — o prompt contem segredos; use chmod 600" % perm)
+        kv("WARNING (privacy)", "permissions %s — the prompt holds secrets; use chmod 600" % perm)
     else:
-        kv("permissao", "%s  (ok)" % perm)
+        kv("permissions", "%s  (ok)" % perm)
 
 
 
 ROUNDS = rounds(rows)
 if not ROUNDS:
-    sys.exit("nenhum evento 'startup' no journal: nada a relatar")
-# requisicoes por conversa no journal INTEIRO (nao so nesta rodada): classifica sessao longa x descartavel
+    sys.exit("no 'startup' event in the journal: nothing to report")
+# requests per conversation in the WHOLE journal (not only this round): long vs disposable session
 CONV_REQS = collections.Counter(r.get("conv") for r in rows if r.get("event") == "request")
 
 # ---------------------------------------------------------------- --all
 if mode == "all":
     print()
-    print(c("MNEMONIC-PROXY  ·  TODAS AS RODADAS DO JOURNAL", "b"))
+    print(c("MNEMONIC-PROXY  ·  ALL ROUNDS IN THE JOURNAL", "b"))
     rule("=")
     kv("journal", path)
-    kv("rodadas", "%d  (%s .. %s)" % (len(ROUNDS), ts(ROUNDS[0][0]), ts(ROUNDS[-1][0])))
+    kv("rounds", "%d  (%s .. %s)" % (len(ROUNDS), ts(ROUNDS[0][0]), ts(ROUNDS[-1][0])))
     print()
     hdr = ("%-12s %-7s %8s %5s %5s %6s %9s %7s %6s %5s %5s %-5s" %
-           ("inicio", "versao", "dur", "reqs", "conv", "unread", "notes c/r/f",
+           ("start", "version", "dur", "reqs", "conv", "unread", "notes c/r/f",
             "refused", "clamp", "stops", "rcl", "cnt"))
     print(c(hdr, "b"))
     rule("-")
@@ -402,7 +402,7 @@ if mode == "all":
         if unread:
             mark = c("  <-- unread", "r")
         elif refused or len([x for x in notes if x == "fallback"]):
-            mark = c("  <-- atencao", "y")
+            mark = c("  <-- warning", "y")
         print("%-12s %-7s %8s %5d %5d %6d %9s %7d %6d %5d %5d %-5s%s" % (
             datetime.datetime.fromtimestamp(st["ts"]).strftime("%d/%m %H:%M"),
             str(st.get("version")), dur(span),
@@ -411,18 +411,18 @@ if mode == "all":
             refused, clamp, stops, rec,
             cnt if cnt == "ex" else c(cnt, "y"), mark))
     rule("-")
-    print("  rcl = recalls explicitos · notes c/r/f = clean/recovered/fallback")
-    print("  dur = atividade (1o..ultimo request) · unread/refused/fallback sao os alertas.")
-    print("  cnt = modo de contagem: ex = tokenizer exato · est = estimado · cN = chars/N")
+    print("  rcl = explicit recalls · notes c/r/f = clean/recovered/fallback")
+    print("  dur = activity (first..last request) · unread/refused/fallback are the alerts.")
+    print("  cnt = counting mode: ex = exact tokenizer · est = estimated · cN = chars/N")
     if aprox:
         piores = [a[2] for a in aprox if a[2] is not None]
-        extra = ("  ·  pior erro est x engine: %.1f%%" % max(piores)) if piores else ""
-        print("  " + c("%d rodada(s) com estimativa aproximada; a primeira: %s (%s)%s" %
+        extra = ("  ·  worst est x engine error: %.1f%%" % max(piores)) if piores else ""
+        print("  " + c("%d round(s) with an approximate count; the first: %s (%s)%s" %
                        (len(aprox), ts(aprox[0][0]), aprox[0][1], extra), "y"))
     seminfo = len([1 for st, rs in ROUNDS
                    if ev(rs, "request") and not [h for h in ev(rs, "tool_heads") if h.get("counting")]])
     if seminfo:
-        print("  %d rodada(s) sem tool_heads (cnt = -): contagem desconhecida" % seminfo)
+        print("  %d round(s) without tool_heads (cnt = -): counting unknown" % seminfo)
     trans, prev = [], None
     for st, rs in ROUNDS:
         if not ev(rs, "request"):
@@ -432,25 +432,25 @@ if mode == "all":
             trans.append((st, prev, k))
         prev = k
     if trans:
-        print("  transicoes de contagem:")
+        print("  counting transitions:")
         for st, a, b in trans:
             print("    %s  %s -> %s%s" % (ts(st), a, b,
-                                         "   (voltou ao exato)" if b == "ex" else ""))
+                                         "   (back to exact)" if b == "ex" else ""))
     if not aprox and not seminfo:
-        print("  contagem exata em todas as rodadas do journal")
+        print("  exact counting in every round of the journal")
     print()
     sys.exit(0)
 
-# ---------------------------------------------------------------- ultima rodada
+# -------------------------------------------------------------- last round
 start, R = ROUNDS[-1]
 req = ev(R, "request")
 if len(R) <= 1 or not req:
     print()
-    print(c("MNEMONIC-PROXY  ·  RODADA VAZIA", "b"))
+    print(c("MNEMONIC-PROXY  ·  EMPTY ROUND", "b"))
     rule("=")
-    kv("startup", "%s  versao %s" % (ts(start), start.get("version")))
-    kv("eventos", len(R))
-    print("\nnenhuma requisicao desde o ultimo startup: o proxy subiu e nao foi usado.")
+    kv("startup", "%s  version %s" % (ts(start), start.get("version")))
+    kv("events", len(R))
+    print("\nno request since the last startup: the proxy came up and was not used.")
     print()
     sys.exit(0)
 
@@ -463,7 +463,7 @@ pmax = max(prompts or [0])
 win = num(start, "window") or 0
 elapsed = R[-1]["ts"] - start["ts"]
 
-# recall / a premissa
+# recall / the premise
 rec = ev(R, "recall")
 use = ev(R, "recall_use")
 hit = [u for u in use if u.get("results")]
@@ -479,67 +479,67 @@ saved = sum(num(m, "tokens_saved") for m in masks)
 masked = sum(num(m, "tokens_masked") for m in masks)
 hist = saved + pmax
 
-# ------------------------------------------------------------------ cabecalho
+# ------------------------------------------------------------------- header
 print()
-print(c("MNEMONIC-PROXY  ·  RELATORIO DA RODADA", "b"))
+print(c("MNEMONIC-PROXY  ·  ROUND REPORT", "b"))
 rule("=")
-kv("startup", "%s   versao %s   template %s" %
+kv("startup", "%s   version %s   template %s" %
    (ts(start), start.get("version"), start.get("template")))
-kv("duracao", "%s   (%s .. %s)" % (dur(elapsed), hm(start), hm(R[-1])))
-kv("janela", "%s tokens  ·  margem %s  ·  imagem %s" %
+kv("duration", "%s   (%s .. %s)" % (dur(elapsed), hm(start), hm(R[-1])))
+kv("window", "%s tokens  ·  margin %s  ·  image %s" %
    (format(win, ","), start.get("margin"), start.get("image_tokens")))
-kv("requisicoes", "%d  ·  conversas %d  ·  segmentos %s" %
+kv("requests", "%d  ·  conversations %d  ·  segments %s" %
    (len(req), len(convs), ("0..%d" % segs[-1]) if segs else "-"))
-kv("eventos", "%d  ·  tipos %d" % (len(R), len({r.get("event") for r in R})))
+kv("events", "%d  ·  kinds %d" % (len(R), len({r.get("event") for r in R})))
 if win:
-    kv("prompt", "max %s (%s da janela)  ·  min %s" %
+    kv("prompt", "max %s (%s of the window)  ·  min %s" %
        (format(pmax, ","), pct(pmax, win), format(min(prompts), ",")))
 
-# ------------------------------------------------------------ 1. a premissa
-sub("1. A PREMISSA — quanto de contexto passou pela sessao")
+# ---------------------------------------------------------- 1. the premise
+sub("1. THE PREMISE — how much context went through the session")
 virts = [num(r, "virtual_tokens") for r in req if r.get("virtual_tokens") is not None]
 if virts:
-    kv("janela virtual", "%s tokens de historico  ·  %.1fx a janela do modelo" %
+    kv("virtual window", "%s tokens of history  ·  %.1fx the model window" %
        (format(max(virts), ","), (max(virts) / float(win)) if win else 0))
-    kv("  no ultimo request", "%s tokens  (prompt %s + %s fora da janela)" %
+    kv("  in the last request", "%s tokens  (prompt %s + %s outside the window)" %
        (format(virts[-1], ","), format(prompts[-1], ","),
         format(max(0, virts[-1] - prompts[-1]), ",")))
 reus = [num(r, "reused") for r in req if r.get("reused") is not None]
 if reus:
-    kv("cache reaproveitado", "%s tokens  ·  media %s por request (%s do prompt)" %
+    kv("cache reused", "%s tokens  ·  average %s per request (%s of the prompt)" %
        (format(sum(reus), ","), format(int(avg(reus)), ","),
         pct(avg(reus), avg(prompts))))
-kv("historico carregado", "~%s tokens  (mascarados %s + prompt max %s)" %
+kv("history loaded", "~%s tokens  (masked %s + prompt max %s)" %
    (format(hist, ","), format(saved, ","), format(pmax, ",")))
 if win:
-    kv("  expansao (rodada)", "%.1fx a janela do modelo (%s)" %
+    kv("  expansion (round)", "%.1fx the model window (%s)" %
        (hist / float(win), format(win, ",")))
 if rec or use:
-    kv("recall explicito", "%d chamadas  ·  %d com resultado (%s)" %
+    kv("explicit recall", "%d calls  ·  %d with a result (%s)" %
        (len(rec), len(hit), pct(len(hit), len(rec) or len(use))))
     if hit:
-        kv("", "overlap medio %.1f  ·  max %d  ·  %s tokens devolvidos (%s do prompt max)" %
+        kv("", "average overlap %.1f  ·  max %d  ·  %s tokens returned (%s of the prompt max)" %
            (avg(ovl), max(ovl), format(tok_rec, ","), pct(tok_rec, pmax)))
     if miss:
-        kv("recall vazio", "%d (%s das chamadas)  ·  descartados por espaco: %d" %
+        kv("empty recall", "%d (%s of the calls)  ·  dropped for room: %d" %
            (len(miss), pct(len(miss), len(rec) or len(use)), len(dropped)))
     elif dropped:
-        kv("recall descartado", "%d (sem espaco para injetar)" % len(dropped))
+        kv("recall dropped", "%d (no room to inject)" % len(dropped))
     longas = {k_ for k_, v_ in per_conv_all.items() if v_ > 20}
     ul = [u for u in use if u.get("conv") in longas]
     uc = [u for u in use if u.get("conv") not in longas]
     if ul or uc:
         hl = len([u for u in ul if u.get("results")])
         hc = len([u for u in uc if u.get("results")])
-        kv("recall longas (>20 rq)", "%d/%d com resultado (%s)" % (hl, len(ul), pct(hl, len(ul))))
-        kv("recall curtas", "%d/%d com resultado (%s)" % (hc, len(uc), pct(hc, len(uc))))
+        kv("recall long (>20 reqs)", "%d/%d with a result (%s)" % (hl, len(ul), pct(hl, len(ul))))
+        kv("recall short", "%d/%d with a result (%s)" % (hc, len(uc), pct(hc, len(uc))))
 else:
-    kv("recall explicito", "nenhuma chamada nesta rodada")
+    kv("explicit recall", "no call in this round")
 if auto:
-    kv("auto_recall", "%d varreduras  ·  %d injetaram  ·  %s tokens" %
+    kv("auto_recall", "%d sweeps  ·  %d injected  ·  %s tokens" %
        (len(auto), len(auto_inj), format(tok_auto, ",")))
     if auto_inj:
-        kv("", "media %.0f tokens por injecao  ·  %s do prompt max" %
+        kv("", "average %.0f tokens per injection  ·  %s of the prompt max" %
            (tok_auto / float(len(auto_inj)), pct(tok_auto, pmax)))
         apath = archive_path(path)
         achou = valor = 0
@@ -549,18 +549,18 @@ if auto:
                 achou += 1
             if lit_n and lit_ok:
                 valor += 1
-            lit = ("valor %d/%d" % (lit_ok, lit_n)) if lit_n else "sem valor"
-            origem = "sistema" if (sw.get("last_user") or "").startswith("<") else "usuario"
-            kv("  %s %s" % (hm(sw), origem), "alvo %-14s %d/%d pecas  ·  %s  ·  %s tok" %
+            lit = ("value %d/%d" % (lit_ok, lit_n)) if lit_n else "no value"
+            origem = "system" if (sw.get("last_user") or "").startswith("<") else "user"
+            kv("  %s %s" % (hm(sw), origem), "target %-14s %d/%d pieces  ·  %s  ·  %s tok" %
                (('"%s"' % alvo) if alvo else "-", k, n, lit, format(num(sw, "tokens"), ",")))
             if termos:
-                kv("", "termos: %s" % ", ".join(termos[:6]))
-        kv("  resumo", "%d/%d varreduras com o alvo presente  ·  %s" %
+                kv("", "terms: %s" % ", ".join(termos[:6]))
+        kv("  summary", "%d/%d sweeps with the target present  ·  %s" %
            (achou, len(auto_inj[-5:]),
-            ("valor literal em %d/%d" % (valor, len([s for s in auto_inj[-5:] if (s.get("pieces") or [])])))
-            if apath else "sem archive.sqlite (checagem so por termos)"))
+            ("literal value in %d/%d" % (valor, len([s for s in auto_inj[-5:] if (s.get("pieces") or [])])))
+            if apath else "no archive.sqlite (check by terms only)"))
 if masks:
-    kv("mascaras", "%d rodadas  ·  %s tokens fora do prompt (media %s)" %
+    kv("masks", "%d rounds  ·  %s tokens out of the prompt (average %s)" %
        (len(masks), format(saved, ","), format(int(saved / len(masks)), ",")))
     pieces = collections.Counter()
     for m in masks:
@@ -568,31 +568,31 @@ if masks:
             pieces[p.get("tipo")] += 1
     if pieces:
         argom = pieces.get("argomenti", 0)
-        kv("pecas mascaradas", "  ".join("%s=%d" % (k, v) for k, v in pieces.most_common()),
+        kv("masked pieces", "  ".join("%s=%d" % (k, v) for k, v in pieces.most_common()),
            )
         if argom:
-            kv("ATENCAO", c("mask_tool_args ainda ligado (%d pecas 'argomenti')" % argom, "y"))
+            kv("WARNING", c("mask_tool_args still on (%d 'argomenti' pieces)" % argom, "y"))
 
-# --------------------------------------------------------- 2. compactacao
-sub("2. COMPACTACAO E SEGMENTOS")
+# ------------------------------------------------------- 2. compaction
+sub("2. COMPACTION AND SEGMENTS")
 if masks:
     reuse = len(ev(R, "mask_reuse"))
     first = masks[0]
-    kv("mascara (1a)", "%s -> %s tokens  (%d pecas)" %
+    kv("mask (first)", "%s -> %s tokens  (%d pieces)" %
        (format(num(first, "est_before"), ","), format(num(first, "est_after"), ","),
         num(first, "count")))
-    kv("mascara (reuso)", "%d rodadas reaproveitaram o prefixo" % reuse)
+    kv("mask (reuse)", "%d rounds reused the prefix" % reuse)
 anch_s, anch_r, anch_k = ev(R, "anchor_save"), ev(R, "anchor_restore"), ev(R, "anchor_skip")
 if anch_s or anch_r or anch_k:
-    kv("ancoras", "save %d  ·  restore %d  ·  skip %d" %
+    kv("anchors", "save %d  ·  restore %d  ·  skip %d" %
        (len(anch_s), len(anch_r), len(anch_k)))
     if anch_r:
         ms = [num(a, "ms") for a in anch_r if a.get("ms")]
         if ms:
-            kv("", "restore medio %.1f s  ·  max %.1f s" % (avg(ms) / 1000.0, max(ms) / 1000.0))
+            kv("", "average restore %.1f s  ·  max %.1f s" % (avg(ms) / 1000.0, max(ms) / 1000.0))
     if anch_k:
         est = [num(a, "est_tokens") for a in anch_k]
-        kv("", "skips (abaixo de anchor_min_tokens): %s tokens" %
+        kv("", "skips (below anchor_min_tokens): %s tokens" %
            ", ".join(format(x, ",") for x in est[:4]))
 notes = ev(R, "notes")
 if notes:
@@ -600,7 +600,7 @@ if notes:
     toks = [num(x, "tokens") for x in notes]
     kv("handoffs", "%d  ·  clean %d / recovered %d / fallback %d" %
        (len(notes), stt.get("clean", 0), stt.get("recovered", 0), stt.get("fallback", 0)))
-    kv("", "notas por handoff: mediana %s  ·  min %s  ·  max %s tokens" %
+    kv("", "notes per handoff: median %s  ·  min %s  ·  max %s tokens" %
        (format(int(med(toks)), ","), format(min(toks), ","), format(max(toks), ",")))
     for x in notes[:6]:
         kv("", "%s  seg=%s  %-9s %s tokens" %
@@ -609,7 +609,7 @@ if notes:
 retr = ev(R, "notes_retry")
 if retr:
     ok = len([x for x in retr if x.get("status_after") == "clean"])
-    kv("notes_retry", "%d tentativas extra  ·  viraram clean: %d  ·  custo %.1f s" %
+    kv("notes_retry", "%d extra attempts  ·  turned clean: %d  ·  cost %.1f s" %
        (len(retr), ok, sum(num(x, "ms") for x in retr) / 1000.0))
 skipn = ev(R, "notes_skipped") + ev(R, "notes_retry_skipped")
 if skipn:
@@ -619,48 +619,48 @@ for name, label in (("seal", "seal"), ("switch", "switch"), ("save", "save"), ("
     xs = ev(R, name)
     if xs:
         ms = [num(x, "ms") for x in xs if x.get("ms")]
-        extra = ("  ·  medio %.1f s" % (avg(ms) / 1000.0)) if ms else ""
+        extra = ("  ·  average %.1f s" % (avg(ms) / 1000.0)) if ms else ""
         kv(label, "%d%s" % (len(xs), extra))
 
-# --------------------------------------------------- 3. turnos e limites
-sub("3. TURNOS, JANELA E LIMITES")
+# ------------------------------------------------ 3. turns and limits
+sub("3. TURNS, WINDOW AND LIMITS")
 kv("finishes", "  ".join("%s=%d" % (k, v) for k, v in fin.most_common()))
 heads = ev(R, "tool_heads")
 if heads:
     h = max(heads, key=lambda x: num(x, "head_tokens"))
-    kv("cabecalho (maior)", "%s tokens  ·  defs %s  ·  system %s  ·  %s tools" %
+    kv("header (largest)", "%s tokens  ·  defs %s  ·  system %s  ·  %s tools" %
        (format(num(h, "head_tokens"), ","), format(num(h, "defs_tokens"), ","),
         format(num(h, "system_tokens"), ","), h.get("tools")))
 cal_modes = collections.Counter(str(x.get("counting")) for x in heads if x.get("counting"))
 if cal_modes:
     exato = all(k.startswith("exact") for k in cal_modes)
-    kv("contagem de tokens", "  ".join("%s (%d)" % (k, v) for k, v in cal_modes.most_common()) +
-       ("   estimativa calibrada" if exato else c("   ESTIMATIVA APROXIMADA", "y")))
-# so o round 0: nos rounds seguintes `est_tokens` nao e recalculado (fica o do round 0) e
-# compara-lo com o prompt real do round 1 inventa um erro que nao existe (live 09/12/2026: -2.77%)
+    kv("token counting", "  ".join("%s (%d)" % (k, v) for k, v in cal_modes.most_common()) +
+       ("   calibrated estimate" if exato else c("   APPROXIMATE ESTIMATE", "y")))
+# round 0 only: in later rounds `est_tokens` is not recomputed (it stays round 0's) and
+# comparing it with the real round-1 prompt invents an error that does not exist (live 09/12/2026: -2.77%)
 cal_pairs = [(num(r, "est_tokens"), num(r, "prompt_tokens")) for r in req
              if num(r, "est_tokens") and num(r, "prompt_tokens") and r.get("round") in (0, None)]
 if cal_pairs:
     cal_errs = [100.0 * (e - p) / p for e, p in cal_pairs]
     cal_pior = max(cal_errs, key=abs)
     ruins = len([x for x in cal_errs if abs(x) > 2])
-    estado = "ok" if abs(cal_pior) <= 0.5 else ("atencao" if abs(cal_pior) <= 2 else "PROBLEMA")
-    kv("calibracao (rodada)", "est x engine: media %+.2f%%  ·  pior %+.2f%%  ·  |erro|>2%% em %d/%d  (%s)" %
+    estado = "ok" if abs(cal_pior) <= 0.5 else ("attention" if abs(cal_pior) <= 2 else "PROBLEM")
+    kv("calibration (round)", "est x engine: mean %+.2f%%  ·  worst %+.2f%%  ·  |error|>2%% in %d/%d  (%s)" %
        (avg(cal_errs), cal_pior, ruins, len(cal_errs), estado))
-per_conv = collections.Counter(r.get("conv") for r in req)   # conversas DESTA rodada (tabela da secao 5)
+per_conv = collections.Counter(r.get("conv") for r in req)   # conversations OF THIS round (section 5 table)
 stops = [r for r in req if r.get("finish") == "stop"]
 curtos = [r for r in stops if num(r, "completion_tokens") < 512]
 em_curta = [r for r in stops if CONV_REQS.get(r.get("conv"), 0) <= 2]
-kv("stops", "%d  ·  com <512 tokens: %d  ·  em conversas de <=2 reqs: %d" %
+kv("stops", "%d  ·  with <512 tokens: %d  ·  in conversations of <=2 reqs: %d" %
    (len(stops), len(curtos), len(em_curta)))
 for r in curtos[:5]:
     kv("", "%s  %-18s completion=%s" %
        (hm(r), (r.get("conv") or "")[-18:], num(r, "completion_tokens")))
 if len(curtos) > 5:
-    kv("", "... e mais %d stops curtos" % (len(curtos) - 5))
+    kv("", "... and %d more short stops" % (len(curtos) - 5))
 trunc = [r for r in req if r.get("finish") == "length"]
-kv("finish=length", c("%d  (truncamento)" % len(trunc), "r") if trunc
-   else c("0  (nenhum truncamento)", "g"))
+kv("finish=length", c("%d  (truncation)" % len(trunc), "r") if trunc
+   else c("0  (no truncation)", "g"))
 wg = ev(R, "window_guard")
 act = collections.Counter(w.get("action") for w in wg)
 if wg:
@@ -670,7 +670,7 @@ if wg:
     if caps:
         was = [num(x, "was") for x in caps]
         now = [num(x, "max_tokens") for x in caps]
-        kv("budget_cap", "%s  ·  max_tokens %s..%s (era %s..%s)" %
+        kv("budget_cap", "%s  ·  max_tokens %s..%s (was %s..%s)" %
            (caps[0].get("where") or "-", format(min(now), ","), format(max(now), ","),
             format(min(was), ","), format(max(was), ",")))
     ref = [w for w in wg if w.get("action") == "refused"]
@@ -682,14 +682,14 @@ if clamp:
     mx = [num(x, "max_tokens") for x in clamp]
     rat = [m / float(r) for r, m in zip(rq, mx) if r]
     apert = [x for x in rat if x < 0.6]
-    kv("clamp", "%d  ·  pedido %s..%s  →  concedido %s..%s" %
+    kv("clamp", "%d  ·  requested %s..%s  →  granted %s..%s" %
        (len(clamp), format(min(rq), ","), format(max(rq), ","),
         format(min(mx), ","), format(max(mx), ",")))
-    kv("", "aperto mediano %.2f  ·  abaixo de 60%% do pedido: %d (%s)" %
+    kv("", "median squeeze %.2f  ·  below 60%% of the request: %d (%s)" %
        (med(rat), len(apert), pct(len(apert), len(rat))))
 
-# ------------------------------------------------ 4. tool calls e falhas
-sub("4. TOOL CALLS E FALHAS")
+# ---------------------------------------------- 4. tool calls and failures
+sub("4. TOOL CALLS AND FAILURES")
 unread = ev(R, "tool_call_unread")
 if unread:
     reasons = collections.Counter(u.get("reason") for u in unread)
@@ -699,14 +699,14 @@ if unread:
         kv("", "%s  %s  %s  declared=%s" %
            (hm(u), str(u.get("names"))[:34], u.get("reason"), decl))
 else:
-    kv("unread", c("0  (nenhuma chamada perdida)", "g"))
+    kv("unread", c("0  (no call lost)", "g"))
 recov, retry = ev(R, "tool_call_recovered"), ev(R, "tool_call_retry")
 if recov or retry:
-    kv("reconstruidas", "recovered %d  ·  retry %d" % (len(recov), len(retry)))
+    kv("rebuilt", "recovered %d  ·  retry %d" % (len(recov), len(retry)))
 disc = ev(R, "client_disconnect")
 if disc:
     ms = [num(d, "ms") for d in disc]
-    kv("disconnects", "%d  ·  maior %s  ·  curtos (<1s): %d" %
+    kv("disconnects", "%d  ·  longest %s  ·  short (<1s): %d" %
        (len(disc), ("%.1f s" % (max(ms) / 1000.0)) if ms else "-",
         len([x for x in ms if x < 1000])))
 lost = ev(R, "strata_state_lost")
@@ -724,17 +724,17 @@ for name in ("upstream_error", "seal_error", "notes_error", "autosave_error",
     k = len(ev(R, name))
     if k:
         errs[name] = k
-kv("erros", "  ".join("%s=%d" % e for e in errs.most_common()) if errs
+kv("errors", "  ".join("%s=%d" % e for e in errs.most_common()) if errs
    else c("0", "g"))
 branch = ev(R, "branch")
 if branch:
-    kv("branch", "%d  ·  ultimo: known=%s messages=%s" %
+    kv("branch", "%d  ·  last: known=%s messages=%s" %
        (len(branch), branch[-1].get("known"), branch[-1].get("messages")))
 
-# ----------------------------------------------------- 5. por conversa
-sub("5. POR CONVERSA  (ordenado por requisicoes)")
+# --------------------------------------------------- 5. by conversation
+sub("5. BY CONVERSATION  (ordered by requests)")
 hdr = "%-19s %5s %4s %8s %6s %6s %9s %5s %5s %7s"
-print(c(hdr % ("conversa", "req", "seg", "pr.max", "notas", "clamp", "recall", "mask", "stop", "dur"), "b"))
+print(c(hdr % ("conversation", "req", "seg", "pr.max", "notes", "clamp", "recall", "mask", "stop", "dur"), "b"))
 rule("-")
 linhas = sorted(per_conv.items(), key=lambda x: -x[1])
 for conv, total in linhas[:12]:
@@ -755,12 +755,12 @@ for conv, total in linhas[:12]:
            nt, cl, "%d/%d" % (rc, rt) if rt else "-", mk, st, d))
 if len(linhas) > 12:
     resto = linhas[12:]
-    print("%-19s %5d   (%d conversas com <=%d reqs cada)" %
-          ("outras %d" % len(resto), sum(t for _, t in resto), len(resto),
+    print("%-19s %5d   (%d conversations with <=%d reqs each)" %
+          ("others %d" % len(resto), sum(t for _, t in resto), len(resto),
            max(t for _, t in resto)))
 
-# --------------------------------------------------------- 6. semaforo
-sub("6. SEMÁFORO")
+# ------------------------------------------------------- 6. traffic light
+sub("6. TRAFFIC LIGHT")
 problemas = []
 avisos = []
 
@@ -777,51 +777,51 @@ def flag(label, value, state, detail=""):
 
 u = len(unread)
 ur = 100.0 * u / len(req)
-flag("chamadas perdidas", "%d  (%.3f%% de %d reqs)" % (u, ur, len(req)),
+flag("lost calls", "%d  (%.3f%% of %d reqs)" % (u, ur, len(req)),
      "ok" if u == 0 else ("warn" if ur <= 0.5 else "bad"),
-     "" if u == 0 else "texto entregue igual ao cliente")
-flag("truncamento (length)", str(len(trunc)), "ok" if not trunc else "bad")
+     "" if u == 0 else "text delivered to the client unchanged")
+flag("truncation (length)", str(len(trunc)), "ok" if not trunc else "bad")
 nb = len([x for x in notes if x.get("handoff_status") == "fallback"]) if notes else 0
 flag("handoff fallback", str(nb), "ok" if nb == 0 else "bad",
-     "%d handoffs na rodada" % len(notes) if notes else "")
+     "%d handoffs in the round" % len(notes) if notes else "")
 nr = len([x for x in notes if x.get("handoff_status") == "recovered"]) if notes else 0
 if notes:
-    flag("handoff recovered", str(nr), "info", "reconstruido pelo proxy (normal)")
-flag("janela recusada", str(act.get("refused", 0)) if wg else "0",
+    flag("handoff recovered", str(nr), "info", "rebuilt by the proxy (normal)")
+flag("refused window", str(act.get("refused", 0)) if wg else "0",
      "ok" if (not wg or act.get("refused", 0) == 0) else "warn")
 if cal_pairs:
     est_ = "ok" if abs(cal_pior) <= 0.5 else ("warn" if abs(cal_pior) <= 2 else "bad")
-    flag("calibracao do contador", "%+.2f%% (pior de %d reqs)" % (cal_pior, len(cal_errs)), est_,
-         "contagem: %s" % ", ".join(cal_modes.keys()) if cal_modes else "")
+    flag("counter calibration", "%+.2f%% (worst of %d reqs)" % (cal_pior, len(cal_errs)), est_,
+         "counting: %s" % ", ".join(cal_modes.keys()) if cal_modes else "")
 if cal_modes and not all(k.startswith("exact") for k in cal_modes):
-    flag("tokenizer", "sem contagem exata (%s)" % ", ".join(cal_modes.keys()), "warn",
-         "confira o caminho do tokenizer no launcher")
+    flag("tokenizer", "no exact counting (%s)" % ", ".join(cal_modes.keys()), "warn",
+         "check the tokenizer path in the launcher")
 if clamp:
     a = len([x for x in rat if x < 0.6])
     pa = 100.0 * a / len(rat)
-    flag("clamp apertado", "%d de %d  (%.1f%%)" % (a, len(rat), pa),
+    flag("tight clamp", "%d of %d  (%.1f%%)" % (a, len(rat), pa),
          "ok" if a == 0 else ("warn" if pa <= 5 else "bad"),
-         "aperto mediano %.2f" % med(rat))
+         "median squeeze %.2f" % med(rat))
 if reread:
     pr = 100.0 * len(reread) / len(req)
-    # amostra minima: 6 releituras em 7 requests nao e' "85% de problema", e' uma rodada curta
+    # minimum sample: 6 rereads in 7 requests is not "85% a problem", it is a short round
     estado_rr = ("info" if len(reread) < 10 else
                  ("ok" if pr <= 2 else ("warn" if pr <= 5 else "bad")))
-    flag("releitura de arquivo", "%d  (%.2f%%)" % (len(reread), pr), estado_rr,
-         "amostra pequena (menos de 10)" if len(reread) < 10 else "")
+    flag("file re-read", "%d  (%.2f%%)" % (len(reread), pr), estado_rr,
+         "small sample (fewer than 10)" if len(reread) < 10 else "")
 if disc:
     flag("disconnects", "%d" % len(disc), "info",
          "maior %s" % (("%.1f s" % (max(ms) / 1000.0)) if ms else "-"))
 if lost:
-    flag("estado perdido no engine", "%d" % len(lost), "info",
+    flag("engine state lost", "%d" % len(lost), "info",
          str(lost[-1].get("reason")))
 rule("-")
 if problemas:
-    print("  " + c("VEREDITO: %d problema(s) — %s" % (len(problemas), ", ".join(problemas)), "r"))
+    print("  " + c("VERDICT: %d problem(s) — %s" % (len(problemas), ", ".join(problemas)), "r"))
 elif avisos:
-    print("  " + c("VEREDITO: rodada utilizavel, com %d ponto(s) de atencao" % len(avisos), "y"))
+    print("  " + c("VERDICT: usable round, with %d warning(s)" % len(avisos), "y"))
 else:
-    print("  " + c("VEREDITO: rodada sem problemas", "g"))
+    print("  " + c("VERDICT: round without problems", "g"))
 
 if want_live:
     show_live(path, convs, req, (heads[-1].get("counting") if heads else None))

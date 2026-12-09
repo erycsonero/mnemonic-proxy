@@ -61,7 +61,7 @@ config to `terminal/`.
   0 (`test_without_tokenizer_the_proxy_starts_without_the_flag`), so the flag is meant for the service environment
   (`REQUIRE_TOKENIZER=1 ./run-strata-proxy.sh`), not for the committed default.
 
-## 5. `verifica-rodada.sh` — a full round report
+## 5. `round-report.sh` — a full round report
 
 The script now reads the journal (and, with `--live`, `data/live/last_request.json`) and prints seven sections:
 premissa (virtual window, cache, explicit recall with hit rate/overlap, `auto_recall` with the question target),

@@ -42,3 +42,6 @@ uv.lock
 
 # local safety backups (not published)
 *.bak
+
+# kept locally only: the Portuguese version of the round report
+verifica-rodada.sh
