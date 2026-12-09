@@ -46,9 +46,11 @@ git push --force-with-lease origin local
 ```
 
 `main` is never rewritten (no force-push); only `local` is rebased. `--force-with-lease` aborts if the fork
-changed meanwhile. `git diff main..local` is exactly the patch set, and `git diff main..local -- README.md
-CHANGELOG.md` must stay empty (the upstream documentation is never edited). To send a patch upstream, branch
-from the mirror: `git checkout -b fix/x main`, cherry-pick it, push `origin fix/x`, open the PR.
+changed meanwhile. `git diff main...local` (three dots: since the merge-base) is exactly the patch set. The
+upstream's `README.md` is never edited; `CHANGELOG.md` carries **only the entry of our own fix**, which is the
+project's convention for a patch that goes upstream (expect a small conflict there at rebase time). To send a
+patch upstream, branch from the mirror: `git checkout -b fix/x main`, cherry-pick it, push `origin fix/x`, open
+the PR.
 
 ## Where things are
 
