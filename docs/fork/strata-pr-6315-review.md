@@ -35,6 +35,16 @@ parameters, a tool that really declares `arguments`, an ambiguous object), and i
 
 The PR is based on `58ee32277` (main of 19/11); the local tree is 0.2.28 (05/12), so it will need a rebase.
 
+## Ported to 0.2.29 (2026-12-10)
+
+The local patch applies to 0.2.29 with `git apply --3way` (frontend 619 insertions, server 63, responses 6,
+http_api 16; zero conflicts). The 7 suites are **78 passed + 47 subtests** once `server.py` and `responses.py` are
+in: the held-call test failed with the frontend alone, because the held arguments reach the client through
+`openai_chunks`/`streamed_args` and `responses.Assembler`, not through `_close_scan`. That is the piece #6315's
+frontend-only `_close_scan` repair does not carry: the held call streams nothing and the client answers
+`✖ Invalid input` (5/5 measured). The slim P1 branch (envelope + strict unwrap + dialect/array, final call) is
+**53 passed + 3 subtests**.
+
 ## Verdict
 
 A good fix for the issue **as filed**, partial for the Cline data. If it lands, keep the local patch and rebase it

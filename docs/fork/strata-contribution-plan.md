@@ -15,7 +15,7 @@ against `58ee32277` (19/11). **#6120 is closed upstream**: drop that part of the
 | envelope content: `{"arguments":{"command":…}}`, `{"arguments":"docker …"}`, `{"arguments":["ls"]}` | **17/26 + 8/26 + 1/26** of the measured refusals | **P1**, the highest value; #6315 does not cover it |
 | strict unwrap (every required + at least one declared) | three shapes left alone (`test_tool_call_unwrap`) | **P1** (same PR) |
 | diagnostics (`[strata] tool call suspicious:`, refused-name count) | the 26 refusals were counted | **P3**, or fold into P1 |
-| live streaming rewrite (H) + held (H') | `✖ Invalid input` 5/5 without H' | **P2**, only if a streaming test shows the client sees invalid arguments before the end; #6315 repairs the held path |
+| live streaming rewrite (H) + held (H') | `✖ Invalid input` 5/5 without H' | **P2**: ported and **green on 0.2.29** (78/78 tests, needs `frontend.py` + `server.py` + `responses.py`); #6315's frontend-only `_close_scan` repair is not enough for the held path |
 | setup V (a variant GGUF keeps the published name) | local product behavior | **P4**, an issue first (it is a policy) |
 | #6120 | upstream closed | **drop** |
 | empty answer (ask once more) | local fix | **P6**, a small focused issue/PR |
