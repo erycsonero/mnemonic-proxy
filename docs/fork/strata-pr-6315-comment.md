@@ -26,3 +26,9 @@ also pin the `_close_scan` path, where our `✖ Invalid input` was 5/5 without t
 
 The local tree has this as `repair_envelope_content` (0.2.28, branch `local/parser-fixes`); I can send it as a
 follow-up PR if you prefer that to folding it into this one.
+
+One more point from porting the local patch to 0.2.29: the held-argument repair in `_close_scan` is necessary
+but not sufficient by itself. The local H' also touches `server.py` (`openai_chunks` / `streamed_args`) and
+`responses.py` (`Assembler`); without those, a held call streams **no** arguments at all and the client answers
+`✖ Invalid input` (5/5 measured). The local suites `test_stream_held_call.py` and `test_stream_live_rewrite.py`
+pin both sides; all 78 tests pass on 0.2.29 with the four files (frontend, server, responses, http_api).
