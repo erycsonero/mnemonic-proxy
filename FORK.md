@@ -44,6 +44,13 @@ The full list is the patch set itself — `git log --oneline main..local`. The m
   model runs below the 16384-token minimum that Ollama's default (4096) produces. *(live: chars/3.5 said 290
   tokens for a 466-token prompt — 38 % short; the qwen35 pack tokenizer said 495, +6 %)*
 
+**Cline users:** the patches above fix the **proxy** side. Cline is also sensitive to a Strata parser bug: a tool
+call whose arguments do not match the declared schema is passed through and dropped by the client, which Cline
+reads as a repeated answer and stops (issue [#6285](https://github.com/Niko1221/Strata/issues/6285); the local
+Strata in `~/Strata`, branch `local/parser-fixes`, carries the fix). Without that parser fix, expect Cline to stop
+early even with this fork. oh-my-pi is less exposed: its tools do not have the plural-array shapes the bug
+affects, and in the 2026-12-10 run it asked 32,000 per answer with no cut notes.
+
 ## Branches and remotes
 
 | ref | what |

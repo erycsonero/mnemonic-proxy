@@ -35,3 +35,10 @@ tokens, upstream `docs/agents.md` §Cline) does **not** appear with omp: it aske
 2026-12-09/10 run, made 4 handoffs with room to spare and cut no notes. A Cline pair is a **separate** experiment,
 with the same task and the same Cline "Context" value in both arms (1x reproduces the collapse; 10x is the
 documented setting for normal use) — see `docs/fork/pr-92-handoff-notes-budget.md`, "The client matters".
+
+## Status (2026-12-10)
+
+The Cline pair is **superseded**: the 18 Cline runs of 2026-10-31..11-19 are the evidence
+(`docs/fork/history-cline.md`), and the upstream did not touch those areas since. The arms here run on the
+**patched** local Strata (`local/parser-fixes`), so they compare the **proxy** only: the parser bug (#6285) is
+fixed in both arms and is not under test.
