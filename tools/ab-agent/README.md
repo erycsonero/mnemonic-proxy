@@ -22,7 +22,7 @@ Two arms, one Strata engine, one model (`qwen3.8-flash-next-iq3_xxs`, 131072, kv
 
 - **pilot**: one pair, to see a gross difference and validate the harness;
 - **if there is a difference**: three pairs, alternating the order;
-- **for PR #92 alone**: a focused arm (`main` + the notes-budget commit, adapted to 0.3.34) on a tight
+- **for PR #92 alone**: a focused arm (`main` + the notes-budget commit, adapted to 0.3.38) on a tight
   fixture, so the comparison isolates the budget and not the whole patch set.
 
 `docs/fork/measure-note-ids.py` answers the id question per conversation; `measure.py` adds the journal

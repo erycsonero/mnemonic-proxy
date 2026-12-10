@@ -400,4 +400,4 @@ No further comments on the PR. The maintainer's review of 2026-11-24 is the last
 verified, the quality improvement is not demonstrated, and the PR stays **open and unmerged by his choice**.
 The draft above is kept for the day it is asked for, or for the day a controlled A/B exists (a tight fixture,
 the patch split vs the old one, N runs, counting invented ids) — observational data alone does not settle
-that question. The patch lives on in this fork (`local`), rebased on 0.3.34, with the schema/twin adaptations.
+that question. The patch lives on in this fork (`local`), rebased on 0.3.38, with the schema/twin adaptations.
