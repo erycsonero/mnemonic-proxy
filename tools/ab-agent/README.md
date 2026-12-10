@@ -27,3 +27,11 @@ Two arms, one Strata engine, one model (`qwen3.8-flash-next-iq3_xxs`, 131072, kv
 
 `docs/fork/measure-note-ids.py` answers the id question per conversation; `measure.py` adds the journal
 counters for one arm.
+
+## Which client
+
+The arms here are the **oh-my-pi** client. The edge of PR #92 (Cline's own output budget collapsing to ~1,272
+tokens, upstream `docs/agents.md` §Cline) does **not** appear with omp: it asked 32,000 per answer in the
+2026-12-09/10 run, made 4 handoffs with room to spare and cut no notes. A Cline pair is a **separate** experiment,
+with the same task and the same Cline "Context" value in both arms (1x reproduces the collapse; 10x is the
+documented setting for normal use) — see `docs/fork/pr-92-handoff-notes-budget.md`, "The client matters".

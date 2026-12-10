@@ -401,3 +401,26 @@ verified, the quality improvement is not demonstrated, and the PR stays **open a
 The draft above is kept for the day it is asked for, or for the day a controlled A/B exists (a tight fixture,
 the patch split vs the old one, N runs, counting invented ids) — observational data alone does not settle
 that question. The patch lives on in this fork (`local`), rebased on 0.3.38, with the schema/twin adaptations.
+
+## The client matters (Cline vs oh-my-pi)
+
+The evidence above is **Cline-shaped**, and the upstream's own `docs/agents.md` says why: Cline holds its
+conversation unmasked and sizes each request's output budget so that `estimate(history) + max_tokens` stays under
+the window it knows (about 15K of headroom). With its "Context" equal to the engine's window, the budget collapsed
+over a 4-hour task from 32,000 to **1,272** once Cline's estimate passed ~84K (the proxy's physical prompt was
+38-66K: masking is invisible to the client). The 1,318-token output limit of the six continuations above is that
+budget, not the model. With the value at 10x the same task asked 32,000 at every one of its 483 requests.
+
+oh-my-pi behaves differently: in the end-to-end run of 2026-12-09/10 (this fork, the same task) it asked 32,000
+per answer, made 4 handoffs with room to spare and produced no cut notes (0 `notes_skipped`, 0
+`engine_truncated`). So the edge this patch fixes is reached by Cline's client-side budget, not by every client:
+the omp arm measures the fork's value on the client the upstream author uses, while the Cline arm is the one that
+reproduces this PR.
+
+Which patch belongs to which client:
+
+- **Cline**: the receipt-guard tool names (`editor`, `write_to_file`, `replace_in_file`, `insert_content`,
+  `apply_diff`, `search_and_replace`, `run_commands`, `execute_command`, `terminal`; Roo/Kilo share them) and the
+  text-written call named `edit_file` (toolfix).
+- **oh-my-pi**: the `edit` path in the input header reaching `fileops`.
+- **client-agnostic**: the notes budget, `notes_retry`, recall output ids, segments/lineage.
