@@ -424,3 +424,20 @@ Which patch belongs to which client:
   text-written call named `edit_file` (toolfix).
 - **oh-my-pi**: the `edit` path in the input header reaching `fileops`.
 - **client-agnostic**: the notes budget, `notes_retry`, recall output ids, segments/lineage.
+
+## Two ceilings: the proxy's window guard and the client's budget
+
+The output allowance shrinks as the prompt approaches the window, and there are **two layers**:
+
+- **the proxy** (`window_guard`): `max_tokens = window - prompt - reserve - margin - 8`, with a floor of 16,384;
+  when even the floor does not fit the answer, `prepare` switches the segment (upstream `docs/agents.md`: from
+  `prompt > 106,488`). In the 2026-12-09 omp run: **61 `response_clamped`**, e.g. prompt 99,627 -> 23,245
+  (asked 31,370), prompt 100,444 -> 22,428 (30,535), prompt 106,271 -> 16,601. The Strata log lines `max 17232` /
+  `max 12288` are this effective value; the reasoning budget is a fraction of it (12,924 of 17,232 = 75%, 6,144
+  of 12,288 = 50% in the two turns).
+- **the client**: Cline sizes its own output budget on the **unmasked** history and collapses to 1,272 at ~84K
+  (`docs/agents.md`); it prunes before the proxy does, which is why its "Context" must be 10x the engine window
+  (2x -> 246K unmasked in two hours, budget 909). oh-my-pi asks 32,000 and lets the proxy clamp.
+
+So the omp arm's shrinking ceiling is the proxy's guard (symmetric in both arms); Cline's is client + proxy. The
+notes-budget patch fixes the **notes request** at the edge; it does not replace Cline's Context setting.
