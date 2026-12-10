@@ -51,7 +51,7 @@ def main():
     toks = sorted(n.get("tokens") or 0 for n in notes)
     print("data:", a.data)
     print("handoffs with notes: %d | notes events: %d" % (len(segs), len(notes)))
-    print("notes tokens min/med/max: %s" % ((toks[0], toks[len(toks) // 2], toks[-1]) if toks else (0, 0, 0)))
+    print("notes tokens min/med/max:", (toks[0], toks[len(toks) // 2], toks[-1]) if toks else (0, 0, 0))
     print("finish:", dict(collections.Counter(n.get("finish") for n in notes)))
     print("handoff_status:", dict(collections.Counter(n.get("handoff_status") for n in notes)))
     print("ids cited: %d | absent: %d | notes with an absent id: %d" % (cited, absent, notes_with_bad))
