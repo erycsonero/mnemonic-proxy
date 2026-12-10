@@ -187,6 +187,11 @@ switches, tool calls, streaming, `/v1/messages` and `/v1/responses` worked, no s
   notes request at a segment switch was estimated at 31.3K tokens but was 33.4K real tokens and both engines cut it;
   with 0.3.8 and no tokenizer it was 27.7K real tokens on Ollama and nothing was cut (numbers in Tested
   combinations).
+- **`./run-ollama-proxy.sh` finds that tokenizer for you and verifies it** (local fork, 10/12/2026). Ollama
+  publishes no tokenizer, but the GGUF it runs is on the host: the launcher reads the tokenizer metadata of the
+  loaded model's blob and passes a Strata pack tokenizer (`$PACKS/*/tokenizer`) only when its vocabulary, merges,
+  token types and pre-tokenizer are the **same lists**. Same family or same size is not enough; no match and the
+  count stays estimated, with the reason printed. `TOKENIZER=` still overrides (used as given).
 - **A cut prompt is reported**: when the engine says (`usage.prompt_tokens`) it read less than 0.8× what the proxy
   counted, the journal gets `engine_truncated` and the log one warning per conversation; `check --live` sends a
   prompt of 0.9× the window and fails with "engine context smaller than window" if it does not come back whole.

@@ -20,6 +20,8 @@ import glob
 import json
 import os
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,6 +37,17 @@ def run(cmd, cwd, env=None, timeout=180):
     e.update(env or {})
     p = subprocess.run(cmd, cwd=cwd, env=e, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout + p.stderr
+
+
+def free_port():
+    """A port nothing is listening on: the launchers refuse to start when the port is taken (the two of them
+    share 8096 on purpose), so a test must never assume a fixed one - the real proxy may be up on it."""
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return str(s.getsockname()[1])
+    finally:
+        s.close()
 
 
 def make_tree():
@@ -341,6 +354,74 @@ def ollama_serve(ctx=32768, ps_ok=True, version_ok=True):
     return "http://127.0.0.1:%d" % srv.server_address[1], srv
 
 
+# ---- a local Ollama store and a Strata pack, small enough to write in a test -------------------
+TOK_TOKENS = ["!", "\"", "#", "$"]
+TOK_MERGES = ["a b", "c d"]
+TOK_TYPES = [1, 1, 1, 3]
+
+
+def _gguf_str(s):
+    b = s.encode("utf-8")
+    return struct.pack("<Q", len(b)) + b
+
+
+def write_gguf(path, tokens, merges, types, eos=3, pre="qwen35", arch="qwen35"):
+    """A GGUF v3 header carrying what the launcher reads: a string and a float array come first, so the
+    skipper is exercised too, then the tokenizer keys."""
+    def kv(key, ty, payload):
+        return _gguf_str(key) + struct.pack("<I", ty) + payload
+
+    def arr_str(items):
+        return struct.pack("<IQ", 8, len(items)) + b"".join(_gguf_str(x) for x in items)
+
+    def arr_i32(items):
+        return struct.pack("<IQ", 5, len(items)) + struct.pack("<%di" % len(items), *items)
+
+    keys = [kv("general.architecture", 8, _gguf_str(arch)),
+            kv("qwen35.rope.freq_base", 9, struct.pack("<IQ", 6, 2) + struct.pack("<2f", 1.0, 2.0)),
+            kv("tokenizer.ggml.model", 8, _gguf_str("gpt2")),
+            kv("tokenizer.ggml.pre", 8, _gguf_str(pre)),
+            kv("tokenizer.ggml.tokens", 9, arr_str(tokens)),
+            kv("tokenizer.ggml.token_type", 9, arr_i32(types)),
+            kv("tokenizer.ggml.merges", 9, arr_str(merges)),
+            kv("tokenizer.ggml.eos_token_id", 4, struct.pack("<I", eos))]
+    with open(path, "wb") as fh:
+        fh.write(b"GGUF" + struct.pack("<IQQ", 3, 0, len(keys)) + b"".join(keys))
+
+
+def ollama_store(tree, tokens=TOK_TOKENS, merges=TOK_MERGES, types=TOK_TYPES, eos=3,
+                 model="ornith-clean:9b", root="manifests-v2"):
+    """A local store for the model the fake /api/ps reports (the 0.4x manifests-v2 layout)."""
+    models = os.path.join(tree, "models")
+    digest = "a" * 64
+    blob = os.path.join(models, "blobs", "sha256-" + digest)
+    os.makedirs(os.path.dirname(blob), exist_ok=True)
+    write_gguf(blob, tokens, merges, types, eos)
+    repo, tag = model.rsplit(":", 1)
+    man = os.path.join(models, root, "ollama.com", "library", repo, tag)
+    os.makedirs(os.path.dirname(man), exist_ok=True)
+    with open(man, "w", encoding="utf-8") as fh:
+        json.dump({"layers": [{"mediaType": "application/vnd.ollama.image.model",
+                               "digest": "sha256:" + digest}]}, fh)
+    return models
+
+
+def pack_tokenizer(tree, name, tokens=TOK_TOKENS, merges=TOK_MERGES, types=TOK_TYPES, eos=3, pre="qwen35"):
+    """A Strata pack tokenizer directory: vocab.json + merges.txt + token_type.json + the descriptor."""
+    d = os.path.join(tree, "packs", name, "tokenizer")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "vocab.json"), "w", encoding="utf-8") as fh:
+        json.dump({t: i for i, t in enumerate(tokens)}, fh)
+    with open(os.path.join(d, "merges.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(merges) + "\n")
+    with open(os.path.join(d, "token_type.json"), "w", encoding="utf-8") as fh:
+        json.dump(types, fh)
+    with open(os.path.join(d, "tokenizer.json"), "w", encoding="utf-8") as fh:
+        json.dump({"model": "gpt2", "pre": pre, "vocab_size": len(tokens), "n_merges": len(merges),
+                   "special_ids": {"tokenizer.ggml.eos_token_id": eos}}, fh)
+    return d
+
+
 
 
 @unittest.skipIf(os.name == "nt", "bash scripts, Linux only")
@@ -366,7 +447,7 @@ class RunScriptTests(unittest.TestCase):
     def env(self, url, extra=None):
         e = {"SKIP_SETUP": "1", "STRATA_URL": url, "STRATA_DIR": self.strata,
              "TOKENIZER": os.path.join(self.tree, "tok"), "CONFIG": "./config.json",
-             "DATA": "./data-test", "PROBE_TIMEOUT": "2"}
+             "DATA": "./data-test", "PROBE_TIMEOUT": "2", "PORT": free_port()}
         e.update(extra or {})
         return e
 
@@ -391,6 +472,23 @@ class RunScriptTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("tokenizer=" + tok, out)
         self.assertIn("--tokenizer " + tok, out)
+
+    def test_a_busy_port_says_the_other_proxy_is_running(self):
+        """Both launchers listen on 8096 on purpose and run one at a time: the Strata side must say it in one
+        line too, before anything else, instead of letting the proxy die on bind."""
+        stub_venv(self.tree, ".venv")
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = str(srv.getsockname()[1])
+        try:
+            rc, out = self.boot(extra={"PORT": port})
+        finally:
+            srv.close()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ja esta em uso", out)
+        self.assertIn("UM POR VEZ", out)
+        self.assertNotIn("--upstream", out)      # it stops before the proxy is started
 
     def test_without_tokenizer_the_proxy_starts_without_the_flag(self):
         """No tokenizer in the engine config: the launcher must not pass --tokenizer.
@@ -818,7 +916,8 @@ def python_without_pip(path):
 @unittest.skipIf(os.name == "nt", "bash scripts, Linux only")
 class OllamaScriptTests(unittest.TestCase):
     """run-ollama-proxy.sh: the /api/version + /api/ps probe, no config by default,
-    the context the engine really runs with, and the small-context stop."""
+    the context the engine really runs with, the small-context stop, and the tokenizer
+    discovered from the model's own GGUF and verified against a pack (never assumed)."""
 
     def setUp(self):
         self.tree = make_tree()
@@ -828,8 +927,12 @@ class OllamaScriptTests(unittest.TestCase):
         shutil.rmtree(self.tree, ignore_errors=True)
 
     def env(self, url, extra=None):
+        # OLLAMA_MODELS/PACKS point inside the tree: the launcher must never read the store and the packs of the
+        # host that runs the tests (a real GGUF would make these tests depend on this machine).
         e = {"SKIP_SETUP": "1", "OLLAMA_URL": url, "DATA": "./data-test",
-             "PORT": "8097", "PROBE_TIMEOUT": "2"}
+             "PORT": free_port(), "PROBE_TIMEOUT": "2",
+             "OLLAMA_MODELS": os.path.join(self.tree, "nomodels"),
+             "PACKS": os.path.join(self.tree, "nopacks")}
         e.update(extra or {})
         return e
 
@@ -890,6 +993,66 @@ class OllamaScriptTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("tokenizer not found", out)
         self.assertNotIn("--tokenizer", out)
+
+    def test_tokenizer_is_verified_against_the_model_own_gguf(self):
+        """No TOKENIZER given: the GGUF of the loaded model (the blob of the local store) is read and the pack
+        whose vocabulary, merges and token types are the same lists is passed - the model's own tokenizer,
+        verified, not a path assumed from a name."""
+        models = ollama_store(self.tree)
+        pack = pack_tokenizer(self.tree, "packA")
+        pack_tokenizer(self.tree, "other", tokens=["x", "y", "z", "w"])      # same size, other vocabulary
+        rc, out = self.boot(extra={"OLLAMA_MODELS": models, "PACKS": os.path.join(self.tree, "packs")})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--tokenizer " + pack, out)
+        self.assertIn("the same lists as the GGUF of ornith-clean:9b", out)
+        self.assertNotIn("ESTIMATED", out)
+
+    def test_a_pack_of_another_vocabulary_is_not_used(self):
+        """Same sizes, different vocabulary: an approximate tokenizer under-counts in silence, so nothing is
+        passed and the count stays estimated (the failure the exact count exists to prevent)."""
+        models = ollama_store(self.tree)
+        pack_tokenizer(self.tree, "other", tokens=["x", "y", "z", "w"])
+        rc, out = self.boot(extra={"OLLAMA_MODELS": models, "PACKS": os.path.join(self.tree, "packs")})
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--tokenizer", out)
+        self.assertIn("ESTIMATED", out)
+        self.assertIn("none equal", out)
+
+    def test_a_store_without_the_model_falls_back_to_the_estimate(self):
+        """A remote Ollama or a pruned blob: no GGUF to verify against, so no --tokenizer and the reason said."""
+        pack_tokenizer(self.tree, "packA")
+        rc, out = self.boot(extra={"PACKS": os.path.join(self.tree, "packs")})
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--tokenizer", out)
+        self.assertIn("not in", out)
+        self.assertIn("ESTIMATED", out)
+
+    def test_a_busy_port_says_the_other_proxy_is_running(self):
+        """The two launchers listen on 8096 on purpose (one base URL in the agent) and run one at a time: finding
+        the port taken must be one line saying so, not a socket traceback out of the proxy."""
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = str(srv.getsockname()[1])
+        try:
+            rc, out = self.boot(extra={"PORT": port})
+        finally:
+            srv.close()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is already in use", out)
+        self.assertIn("ONE AT A TIME", out)
+        self.assertNotIn("--data", out)          # it stops before the proxy is started
+
+    def test_a_given_tokenizer_is_used_without_discovery(self):
+        """TOKENIZER by the caller wins: the store and the packs are not read at all."""
+        models = ollama_store(self.tree)
+        pack = pack_tokenizer(self.tree, "packA")
+        given = pack_tokenizer(self.tree, "given")
+        rc, out = self.boot(extra={"OLLAMA_MODELS": models, "PACKS": os.path.join(self.tree, "packs"),
+                                   "TOKENIZER": given})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--tokenizer " + given, out)
+        self.assertNotIn("tokenizer: " + pack, out)
 
     def test_config_is_forwarded_when_given(self):
         with open(os.path.join(self.tree, "config-ollama.json"), "w", encoding="utf-8") as fh:

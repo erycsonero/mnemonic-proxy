@@ -4,6 +4,34 @@ Changes made in this fork and not in
 [`lastreload/mnemonic-proxy`](https://github.com/lastreload/mnemonic-proxy). Newest first.
 The evidence and the test behind each one: [`docs/fork/fork-local.md`](docs/fork/fork-local.md).
 
+## 2026-12-10
+
+- **One port for both launchers: 8096.** `run-ollama-proxy.sh` defaulted to 8097 while `run-strata-proxy.sh`
+  uses 8096, so the agent needed two base URLs; the header, the examples and the RUNBOOK still said 8097 after
+  the local change. Now both listen on **8096 on purpose** (one base URL in the agent, nothing to change when the
+  engine changes) and the launcher **checks the port first**: if something is already listening it stops with one
+  line ("another proxy is probably running … ONE AT A TIME") instead of the proxy's socket traceback — this
+  station does not hold a Strata model and an Ollama model in RAM/VRAM together. `PORT=8098` remains for the
+  exception. `tests/test_setup_scripts.py::OllamaScriptTests::test_a_busy_port_says_the_other_proxy_is_running`.
+- **`RECOMMENDED_WINDOW` 65536, with the reason written down.** It is the value only suggested in the small-context
+  message (never an override: the proxy reads the real context from Ollama). Upstream suggests 32768; on this
+  station (16 GB of VRAM, dense models up to ~10 GB and MoE up to ~23 GB with some RAM offload) 65536 fits, and
+  the commented-out upstream value was replaced by that explanation.
+- **`run-ollama-proxy.sh` discovers the tokenizer and VERIFIES it.** Ollama publishes none (no `/tokenize`,
+  nothing in `/api/show`), so the launcher reads the model's own GGUF from the local store (the blob of the
+  loaded model, both the `manifests/` and the 0.4x `manifests-v2/` layouts) and accepts a Strata pack tokenizer
+  only when its vocabulary, merges, token types and pre-tokenizer are the **same lists** — a match of the family
+  or of the size is not enough. No match: nothing is passed and the count stays estimated, with the reason on
+  screen. Live 10/12/2026, `ornith-clean:9b`: it picked `packs/iq3_xxs/tokenizer` (248320 tokens, 247587 merges,
+  pre qwen35), the same pack that had to be typed by hand before. New: `OLLAMA_MODELS`, `PACKS`.
+  `tests/test_setup_scripts.py::OllamaScriptTests` (13, four new).
+- **The window read from the engine is a note, not a `warning`.** `engines.apply` logged
+  `warning: window from engine n_ctx: 65536 (was 131072); thresholds scaled x0.500` when nothing was configured:
+  it read like a conflict with a window the operator never wrote (live 10/12/2026, Ollama at 65536, no config).
+  The scaling is the normal path; the line now says so and `warn` (what `check` reports) is left to real
+  problems, while the journal keeps `engine_window` with `was`/`scaled`.
+  `tests/test_engines.py::TestApply::test_window_from_the_engine_is_a_note_not_a_warning`.
+
 ## 2026-11-15 — 2026-11-21 (documented 2026-12-09)
 
 - **`notes_retry`**: extra attempts at the handoff notes when the reply is not clean. Flags

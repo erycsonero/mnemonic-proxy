@@ -105,6 +105,19 @@ class TestApply(unittest.TestCase):
         self.assertEqual(engines.apply(cfg, engines.Engine(), None, log=None), [])
         self.assertTrue(cfg.slot_save and cfg.autosave)
 
+    def test_window_from_the_engine_is_a_note_not_a_warning(self):
+        """Nothing was configured: the window is the engine's and the defaults scale to fit it, so it is not a
+        fault. The old line — "window from engine n_ctx: 65536 (was 131072)" — read like a conflict with a
+        window the operator never wrote (live 10/12/2026, Ollama at 65536, no config)."""
+        cfg = Config()
+        seen = []
+        warn = engines.apply(cfg, engines.Engine("llama.cpp", n_ctx=65536, status_kind="llama.cpp"),
+                             None, log=seen.append)
+        self.assertEqual(cfg.window, 65536)
+        self.assertTrue(any("window from engine n_ctx: 65536" in m for m in seen), seen)
+        self.assertFalse([m for m in seen if "warning" in m], seen)
+        self.assertFalse([w for w in warn if "window from engine" in w], warn)
+
     def test_window_from_n_ctx_scales_defaults(self):
         cfg = Config()
         engines.apply(cfg, engines.Engine("llama.cpp", n_ctx=32768, status_kind="llama.cpp"), None, log=None)

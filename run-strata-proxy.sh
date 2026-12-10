@@ -4,6 +4,10 @@
 # Strata must ALREADY be running (./setup.sh in the Strata folder).
 # Then point the client (OpenAI base URL) at http://127.0.0.1:8096/v1
 #
+# Port 8096 is the same one run-ollama-proxy.sh uses, on purpose: the agent keeps one base URL. One proxy at a
+# time (this station does not hold a Strata model and an Ollama model in RAM/VRAM together) - the launcher checks
+# the port and says which one is probably up instead of letting the proxy fail on bind.
+#
 # Everything is overridable by environment variable, e.g.:
 #   STRATA_URL=http://127.0.0.1:8080 PORT=8096 ./run-strata-proxy.sh
 #
@@ -301,6 +305,34 @@ case "$CODE" in
     echo "Strata answered HTTP $CODE at $STRATA_URL/v1/status: the port answers, but it is not the engine (some other service, or the engine is down)." >&2
     exit 1 ;;
 esac
+
+# ---- a porta: um proxy por vez -------------------------------------------
+# O launcher do Ollama usa a MESMA porta 8096 de proposito (o agente tem uma base
+# URL so) e esta estacao nao segura modelo de Strata e de Ollama juntos em
+# RAM/VRAM: iniciar um com o outro no ar e o engano provavel, e merece uma linha
+# em vez do traceback de socket do proxy.
+port_busy()
+{
+  "$VENV/bin/python" - "$HOST" "$PORT" <<'PY' 2>/dev/null
+import socket, sys
+host = sys.argv[1]
+if host in ("", "0.0.0.0", "::"):
+    host = "127.0.0.1"
+s = socket.socket()
+s.settimeout(1.0)
+try:
+    print("BUSY" if s.connect_ex((host, int(sys.argv[2]))) == 0 else "FREE")
+finally:
+    s.close()
+PY
+}
+if [ -x "$VENV/bin/python" ] && [ "$(port_busy)" = BUSY ]; then
+  echo "[run-strata-proxy] $HOST:$PORT ja esta em uso: provavelmente o proxy do Ollama esta rodando." >&2
+  echo "  Os dois launchers usam a 8096 de proposito (o agente tem uma base URL so) e rodam UM POR VEZ:" >&2
+  echo "  esta estacao nao segura modelo de Strata e de Ollama juntos em RAM/VRAM." >&2
+  echo "  Pare o outro, ou suba este em outra porta: PORT=8097 $0" >&2
+  exit 1
+fi
 
 # ---- tokenizer: nunca iniciar no escuro sem avisar ------------------------
 # Sem tokenizer o proxy conta chars/3.5: a estimativa erra para mais (mascara

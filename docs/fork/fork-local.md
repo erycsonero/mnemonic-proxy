@@ -77,7 +77,7 @@ It is read-only: it opens the journal and, when present, `archive.sqlite` with `
 ## 6. `run-ollama-proxy.sh` — the launcher for Ollama
 
 `run-ollama-proxy.sh`. The same shape as `run-strata-proxy.sh`, for an Ollama server that is already running
-(`/api/version`). Three deliberate differences:
+(`/api/version`). Five deliberate differences:
 
 * **Probe.** Ollama has no `/v1/status`; `ctxproxy/enginectx.py:detect_flavor` recognises it by `/api/version`
   plus a coherent `/api/ps`. The script probes exactly that, so a plain `/v1` forwarder is rejected.
@@ -88,6 +88,27 @@ It is read-only: it opens the journal and, when present, `archive.sqlite` with `
 * **Context diagnosis.** Ollama cuts an over-long prompt in silence and its default is 4096, below the proxy
   minimum of 16384: the script reads the loaded context and stops with the fix (`OLLAMA_CONTEXT_LENGTH=32768` on
   the service); `ALLOW_SMALL_WINDOW=1` gets through for testing.
+* **Port 8096, the same as `run-strata-proxy.sh`, and one proxy at a time (10/12/2026).** The two launchers listen
+  on the same port on purpose: the agent keeps a single base URL and nothing changes when the engine changes. They
+  run one after the other — this station's RAM/VRAM does not hold a Strata model and an Ollama model together — so
+  the launcher probes the port before starting and stops with one line ("is already in use: another proxy is
+  probably running … ONE AT A TIME") instead of the socket traceback the proxy would print; `PORT=8098` is there
+  for the exception. `RECOMMENDED_WINDOW` is 65536 here (upstream: 32768) and the comment says why: 16 GB of VRAM,
+  dense models up to ~10 GB and MoE up to ~23 GB with some RAM offload. It is only the number suggested when Ollama
+  runs below the minimum; the window itself always comes from the engine.
+* **The tokenizer is found and verified (10/12/2026).** Ollama publishes no tokenizer — there is no `/tokenize`
+  and `/api/show` carries none — but the GGUF it is running is on the host: the blob of the loaded model (the
+  `application/vnd.ollama.image.model` layer of the manifest, under both the old `manifests/` layout and the 0.4x
+  `manifests-v2/`). Its header holds the whole vocabulary, the merges, the token types and the pre-tokenizer name,
+  so it is the reference, not a guess: a pack tokenizer (`$PACKS/*/tokenizer`) is passed to `--tokenizer` only
+  when **every one of those lists is equal** — same family or same size proves nothing. No match (or a remote
+  engine, or a pruned blob) and nothing is passed: the count stays estimated and the reason is printed, because an
+  approximate tokenizer of another family under-counts in silence — exactly what the exact count exists to stop.
+  `TOKENIZER=…` given by the caller still wins (used as given, no verification). Cost: ~1.5 s at start (only the
+  metadata section of the blob is read: 11 MB of a 5.6 GB file). Tests:
+  `test_tokenizer_is_verified_against_the_model_own_gguf`, `test_a_pack_of_another_vocabulary_is_not_used`,
+  `test_a_store_without_the_model_falls_back_to_the_estimate`, `test_a_given_tokenizer_is_used_without_discovery`
+  (the tests write a GGUF header and a pack themselves, so they do not depend on the host).
 
 Live 09/12/2026, `ornith-clean:9b` (qwen35, Q4_K_M, 100 % GPU): the service had no `OLLAMA_CONTEXT_LENGTH`, the
 model ran at **4096** and the script refused to start with the `systemctl` fix; a second `ollama serve` with
@@ -95,7 +116,9 @@ model ran at **4096** and the script refused to start with the `systemctl` fix; 
 `/v1/chat/completions` returned 200 (`prompt_tokens` 466, `window_guard window=32768`). Token counting: without
 `--tokenizer` chars/3.5 estimated **290** tokens for a 466-token prompt (38 % short — the engine would cut); the
 qwen35 pack tokenizer (`Strata-data/packs/iq3_xxs/tokenizer`, same family) loaded as `exact:tokenizer` and
-estimated **495** (6 % over, safe).
+estimated **495** (6 % over, safe). Since 10/12/2026 that path is not typed by hand: the launcher reads the
+model's GGUF and picks the pack only when the lists are identical (same model, `ornith-clean:9b`, at a 65536
+context), printing `tokenizer: …/packs/iq3_xxs/tokenizer` and the evidence.
 
 The data folder is `./data-ollama` on purpose: two engines in one `./data` would mix in the round report
 (`J=./data-ollama/journal.jsonl ./round-report.sh`).

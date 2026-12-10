@@ -41,8 +41,13 @@ The full list is the patch set itself — `git log --oneline main..local`. The m
   traffic light, with `--all` (counting mode and its transitions) and `--live` (the actual prompt).
 - **`run-ollama-proxy.sh`**, the launcher for a local Ollama: it probes `/api/version` + `/api/ps` (Ollama has no
   `/v1/status`), passes no config (the window comes from the engine) and stops, with the `systemctl` fix, when the
-  model runs below the 16384-token minimum that Ollama's default (4096) produces. *(live: chars/3.5 said 290
-  tokens for a 466-token prompt — 38 % short; the qwen35 pack tokenizer said 495, +6 %)*
+  model runs below the 16384-token minimum that Ollama's default (4096) produces. It listens on **8096, the same
+  port as the Strata launcher** (one base URL in the agent, one proxy at a time — it checks the port and says so).
+  It also **finds the tokenizer and verifies it**: the model's own GGUF (the blob in the local store) is the
+  reference, and a Strata pack tokenizer is passed only when vocabulary, merges, token types and pre-tokenizer are
+  the same lists — no match, no `--tokenizer`, the estimate stays and the reason is printed. *(live: chars/3.5 said
+  290 tokens for a 466-token prompt — 38 % short; the qwen35 pack tokenizer said 495, +6 %, and since 10/12/2026
+  the launcher picks that pack by itself, verified against the GGUF)*
 
 **Cline users:** the patches above fix the **proxy** side. Cline is also sensitive to a Strata parser bug: a tool
 call whose arguments do not match the declared schema is passed through and dropped by the client, which Cline

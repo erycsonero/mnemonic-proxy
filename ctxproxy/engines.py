@@ -383,7 +383,15 @@ def apply(cfg, engine: Engine, journal=None, explicit: set | None = None, log=pr
         old = cfg.window
         cfg.window = engine.n_ctx
         scaled = _scale(cfg, explicit, ratio)
-        warn.append("window from engine n_ctx: %d (was %d); thresholds scaled x%.3f" % (cfg.window, old, ratio))
+        # Not a warning (0.3.38): nothing was configured, the window is the engine's and the thresholds written
+        # for `old` were scaled to fit it. The old wording — "window from engine n_ctx: 65536 (was 131072)" —
+        # read like a conflict with a window the operator never wrote, so it is now an informational line that
+        # says what happened and that there is nothing to fix. `warn` (the return value, used by `check`) is
+        # left to real problems; the journal keeps the machine-readable `engine_window` event.
+        note = ("window from engine n_ctx: %d (the %d-sized defaults scaled x%.3f to fit; the engine's context "
+                "rules and nothing has to be fixed)" % (cfg.window, old, ratio))
+        if log:
+            log("[mnemonic-proxy] " + note)
         if journal is not None:
             journal.log("engine_window", window=cfg.window, was=old, scaled=scaled)
     elif "window" in explicit and 0 < int(cfg.window or 0) < BASE_WINDOW:
