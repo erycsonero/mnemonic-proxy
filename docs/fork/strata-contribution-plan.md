@@ -24,7 +24,10 @@ against `58ee32277` (19/11). **#6120 is closed upstream**: drop that part of the
 
 1. **Review comment on #6315** (no competing PR): the probe (17/26, 8/26, 1/26) plus a minimal suggestion — open
    the envelope when the inner object is a dialect slip, accept a plain string or a list under it, and add a
-   held/streaming test. Comment on #6285 linking it. The author can fold it in, which is the cheapest way to help.
+   held/streaming test. **Posted on 2026-12-10:**
+   [comment](https://github.com/Niko1221/Strata/pull/6315#issuecomment-7586784936),
+   [issue link](https://github.com/Niko1221/Strata/issues/6285#issuecomment-7586790407). Wait for the author; if
+   the PR stalls, go to P1.
 2. **P1** on a clean 0.2.29 tree: the envelope content + the strict unwrap + tests. Open only if #6315 stalls; if
    it merges first, rebase on it and reduce P1 to the missing shapes.
 3. **P3/P6**, then **P2** only with a failing streaming test, then **P4** as an issue.

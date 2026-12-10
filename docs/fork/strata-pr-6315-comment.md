@@ -1,4 +1,9 @@
-# Draft review comment for Strata PR #6315 (not posted)
+# Posted on Strata PR #6315 (2026-12-10)
+
+Posted comment: https://github.com/Niko1221/Strata/pull/6315#issuecomment-7586784936
+Short link on the issue: https://github.com/Niko1221/Strata/issues/6285#issuecomment-7586790407
+
+The text below is the body that was posted (the header above is local).
 
 Thanks — the probe, the three shapes and the conservative "only when the schema settles it" rules are exactly
 what this needed, and repairing the held parameters in `_close_scan` is the right direction. Two things are
